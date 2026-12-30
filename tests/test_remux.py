@@ -47,7 +47,7 @@ def _get_video_stream_sha256(media_path: Path) -> str:
             "-c",
             "copy",
             "-f",
-            "streamhash",
+            "hash",
             "-hash",
             "sha256",
             "-",
@@ -61,7 +61,9 @@ def _get_video_stream_sha256(media_path: Path) -> str:
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+    digest = result.stdout.strip()
+    assert digest.startswith("SHA256=") and len(digest) == len("SHA256=") + 64, digest
+    return digest
 
 
 def _get_packet_pts_times(media_path: Path, stream_selector: str) -> list[float]:
