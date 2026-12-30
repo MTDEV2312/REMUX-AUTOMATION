@@ -62,6 +62,8 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+version_info = project_root / "build" / "version_info.txt"
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -79,6 +81,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(project_root / "resources" / "icons" / "app_icon.ico"),
+    version=str(version_info) if version_info.is_file() else None,
 )
 
 coll = COLLECT(
