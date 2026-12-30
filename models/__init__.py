@@ -15,6 +15,9 @@ from models.remux_job import (
     SyncIssueType,
     SyncSeverity,
     TrackPlan,
+    ValidationCheck,
+    ValidationReport,
+    ValidationSeverity,
 )
 
 __all__ = [
@@ -34,4 +37,7 @@ __all__ = [
     "SyncSeverity",
     "TrackPlan",
     "TrackType",
+    "ValidationCheck",
+    "ValidationReport",
+    "ValidationSeverity",
 ]

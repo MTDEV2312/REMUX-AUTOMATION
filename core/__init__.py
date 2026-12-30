@@ -14,6 +14,7 @@ from core.ffprobe_manager import (
     InvalidMediaFileError,
 )
 from core.media_analyzer import MediaAnalyzer
+from core.output_validator import OutputValidator
 from core.remux_engine import RemuxEngine, RemuxEngineError
 from core.sync_checker import SyncChecker, SyncValidationError
 from core.track_manager import (
@@ -35,6 +36,7 @@ __all__ = [
     "IncompatibleTrackError",
     "InvalidMediaFileError",
     "MediaAnalyzer",
+    "OutputValidator",
     "RemuxEngine",
     "RemuxEngineError",
     "SyncChecker",

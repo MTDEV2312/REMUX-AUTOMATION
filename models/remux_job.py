@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
 
 from models.media_file import MediaFile
 from models.media_track import MediaTrack
@@ -52,6 +51,13 @@ class SyncSeverity(str, Enum):
     WARNING = "warning"
     CONFIRM_REQUIRED = "confirm_required"
     BLOCKED = "blocked"
+
+
+class ValidationSeverity(str, Enum):
+    """Severity level for an individual post-remux validation check."""
+
+    CRITICAL = "critical"
+    WARNING = "warning"
 
 
 @dataclass(frozen=True)
@@ -147,6 +153,53 @@ class RemuxProgress:
     status_text: str = "continue"
 
 
+@dataclass(frozen=True)
+class ValidationCheck:
+    """Single structural verification check performed on the remuxed output file."""
+
+    name: str
+    passed: bool
+    expected: str
+    actual: str
+    severity: ValidationSeverity = ValidationSeverity.CRITICAL
+    message: str = ""
+
+
+@dataclass(frozen=True)
+class ValidationReport:
+    """Aggregate post-remux FFprobe verification report."""
+
+    is_valid: bool
+    checks: tuple[ValidationCheck, ...]
+    inspected_path: Path
+    analyzed_output: MediaFile | None
+    preserved_temp_path: Path | None = None
+    summary_message: str = ""
+
+    @property
+    def failed_checks(self) -> tuple[ValidationCheck, ...]:
+        """Return all checks that did not pass."""
+        return tuple(check for check in self.checks if not check.passed)
+
+    @property
+    def critical_failures(self) -> tuple[ValidationCheck, ...]:
+        """Return critical checks that failed."""
+        return tuple(
+            check
+            for check in self.checks
+            if not check.passed and check.severity == ValidationSeverity.CRITICAL
+        )
+
+    @property
+    def warning_checks(self) -> tuple[ValidationCheck, ...]:
+        """Return warning-level checks that did not pass."""
+        return tuple(
+            check
+            for check in self.checks
+            if not check.passed and check.severity == ValidationSeverity.WARNING
+        )
+
+
 @dataclass
 class RemuxJob:
     """Mutable runtime representation of a prepared or executing remux job."""
@@ -178,4 +231,4 @@ class RemuxResult:
     command: tuple[str, ...]
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
-    validation_report: Any | None = None
+    validation_report: ValidationReport | None = None

@@ -8,9 +8,10 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 from core.ffmpeg_manager import FFmpegCancelledError, FFmpegExecutionError, FFmpegManager
+from core.media_analyzer import MediaAnalyzer
+from core.output_validator import OutputValidator
 from core.sync_checker import SyncChecker
 from core.track_manager import TrackManager
 from models.media_file import MediaFile
@@ -20,6 +21,7 @@ from models.remux_job import (
     RemuxJob,
     RemuxProgress,
     RemuxResult,
+    ValidationReport,
 )
 from utils.file_utils import (
     OutputFileExistsError,
@@ -49,12 +51,17 @@ class RemuxEngine:
         ffmpeg_manager: FFmpegManager | None = None,
         track_manager: TrackManager | None = None,
         sync_checker: SyncChecker | None = None,
-        output_validator: Callable[[RemuxJob, Path], Any] | None = None,
+        media_analyzer: MediaAnalyzer | None = None,
+        output_validator: Callable[[RemuxJob, Path], ValidationReport] | None = None,
     ) -> None:
         self._ffmpeg = ffmpeg_manager or FFmpegManager()
         self._track_manager = track_manager or TrackManager()
         self._sync_checker = sync_checker or SyncChecker()
-        self._output_validator = output_validator
+        self._output_validator = (
+            output_validator
+            if output_validator is not None
+            else OutputValidator(media_analyzer)
+        )
         self._execution_lock = threading.Lock()
 
     def prepare_job(
@@ -193,32 +200,45 @@ class RemuxEngine:
                     errors=(msg,),
                 )
 
-            validation_report = None
-            if self._output_validator is not None:
-                validation_report = self._output_validator(job, job.temp_path)
-                if not validation_report.is_valid:
-                    msg = (
-                        getattr(validation_report, "summary_message", None)
-                        or "Post-remux validation failed."
-                    )
-                    job.status = JobStatus.ERROR
-                    job.error_message = msg
+            validation_report = self._output_validator(job, job.temp_path)
+            if not validation_report.is_valid:
+                msg = (
+                    validation_report.summary_message
+                    or "Post-remux validation failed."
+                )
+                failed_details = [
+                    f"{check.name}: {check.message or f'expected {check.expected}, got {check.actual}'}"
+                    for check in validation_report.critical_failures
+                ]
+                error_tuple = tuple(failed_details) if failed_details else (msg,)
+
+                preserve_temp = (
+                    job.temp_path.is_file() and job.temp_path.stat().st_size > 0
+                )
+                preserved_path: Path | None = None
+                if preserve_temp:
+                    preserved_path = job.temp_path
                     logger.error(
                         "Validation failed for job %s; preserving temp file for diagnosis: %s",
                         job.job_id,
                         job.temp_path,
                     )
-                    return RemuxResult(
-                        job=job,
-                        status=JobStatus.ERROR,
-                        output_path=None,
-                        temp_path_preserved=job.temp_path,
-                        processing_duration_sec=time.perf_counter() - start_time,
-                        command=command_tuple,
-                        warnings=tuple(warnings),
-                        errors=(msg,),
-                        validation_report=validation_report,
-                    )
+                else:
+                    safe_delete_file(job.temp_path)
+
+                job.status = JobStatus.ERROR
+                job.error_message = msg
+                return RemuxResult(
+                    job=job,
+                    status=JobStatus.ERROR,
+                    output_path=None,
+                    temp_path_preserved=preserved_path,
+                    processing_duration_sec=time.perf_counter() - start_time,
+                    command=command_tuple,
+                    warnings=tuple(warnings),
+                    errors=error_tuple,
+                    validation_report=validation_report,
+                )
 
             if not job.overwrite and job.output_path.exists():
                 safe_delete_file(job.temp_path)
