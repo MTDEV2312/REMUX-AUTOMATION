@@ -118,6 +118,20 @@ class TestSyncClassification:
         assert result.requires_confirmation is True
         assert any("cortes" in w.lower() or "ediciones" in w.lower() for w in result.warnings)
 
+    def test_edition_difference_not_masked_by_small_fps_mismatch(self) -> None:
+        primary = _build_media(
+            "BluRay_23976.mkv", duration=5450.487, video_fps=24000.0 / 1001.0
+        )
+        secondary = _build_media("HDTV_24.mp4", duration=5306.218, video_fps=24.0)
+
+        result = SyncChecker().evaluate(primary, secondary, secondary.audio_tracks[0])
+        assert result.issue_type == SyncIssueType.EDITION_DIFFERENCE
+        assert result.severity == SyncSeverity.CONFIRM_REQUIRED
+        assert result.fps_mismatch is True
+        assert result.requires_confirmation is True
+        assert any("cortes" in w.lower() or "ediciones" in w.lower() for w in result.warnings)
+        assert any("fps" in w.lower() for w in result.warnings)
+
     def test_scenario_14b_speed_difference_fps_and_pal_ratio(self) -> None:
         # Explicit 23.976 vs 25.000 fps PAL speedup.
         primary = _build_media("A_ntsc.mkv", duration=7200.0, video_fps=24000.0 / 1001.0)

@@ -54,6 +54,13 @@ def _is_pal_speedup_ratio(ratio: float) -> bool:
     return any(abs(ratio - target) <= PAL_RATIO_TOLERANCE for target in PAL_SPEEDUP_RATIOS)
 
 
+def _is_edition_delta(abs_delta_sec: float, base_primary_sec: float) -> bool:
+    return abs_delta_sec > DURATION_MISMATCH_MAX_SEC or (
+        base_primary_sec >= 60.0
+        and (abs_delta_sec / base_primary_sec) > EDITION_RELATIVE_THRESHOLD
+    )
+
+
 def _format_signed_seconds(seconds: float) -> str:
     sign = "+" if seconds >= 0 else "-"
     return f"{sign}{abs(seconds):.2f} s"
@@ -282,9 +289,24 @@ class SyncChecker:
             and duration_ratio is not None
             and _is_pal_speedup_ratio(duration_ratio)
         )
+        is_edition_delta = _is_edition_delta(abs_delta, base_primary)
+        is_edition_beyond_fps = False
+        if (
+            fps_mismatch
+            and not is_pal_ratio
+            and is_edition_delta
+            and primary_fps is not None
+            and secondary_fps is not None
+            and base_secondary is not None
+        ):
+            fps_residual_delta = min(
+                abs(base_secondary - base_primary * (primary_fps / secondary_fps)),
+                abs(base_secondary - base_primary * (secondary_fps / primary_fps)),
+            )
+            is_edition_beyond_fps = _is_edition_delta(fps_residual_delta, base_primary)
 
         # 2. Speed difference / progressive drift (FPS mismatch or PAL/NTSC ratio).
-        if (fps_mismatch and not is_telecine_aligned) or is_pal_ratio:
+        if (fps_mismatch and not is_telecine_aligned and not is_edition_beyond_fps) or is_pal_ratio:
             if fps_mismatch and primary_fps is not None and secondary_fps is not None:
                 warnings.append(
                     f"Diferencia de FPS detectada ({primary_fps:.3f} fps vs "
@@ -312,14 +334,18 @@ class SyncChecker:
             )
 
         # 3. Edition/cut difference (large delta or >2% on long content).
-        elif abs_delta > DURATION_MISMATCH_MAX_SEC or (
-            base_primary >= 60.0 and (abs_delta / base_primary) > EDITION_RELATIVE_THRESHOLD
-        ):
+        elif is_edition_delta:
             warnings.append(
                 f"Se detectó una diferencia de duración grande ({_format_signed_seconds(effective_delta)}). "
                 "Las fuentes probablemente corresponden a diferentes cortes o ediciones "
                 "(por ejemplo, Theatrical vs Extended/Director's Cut)."
             )
+            if fps_mismatch and primary_fps is not None and secondary_fps is not None:
+                warnings.append(
+                    f"Además se detectó una diferencia de FPS ({primary_fps:.3f} fps vs "
+                    f"{secondary_fps:.3f} fps), pero no explica por sí sola la diferencia total "
+                    f"de duración ({_format_signed_seconds(effective_delta)})."
+                )
             warnings.append(
                 "Un único desplazamiento constante no mantiene el audio sincronizado si hay "
                 "escenas agregadas, eliminadas o reordenadas."
