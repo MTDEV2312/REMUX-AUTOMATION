@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent, QIcon
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -26,12 +28,14 @@ from models.remux_job import (
     RemuxResult,
     SyncAssessment,
 )
+from models.update_info import UpdateInfo
 from ui.file_selector import FileSelectorWidget, OutputSelectorWidget
 from ui.media_info import MediaInfoWidget
 from ui.progress_dialog import BinarySettingsDialog, ProgressPanel
 from ui.styles import build_badge_style, get_stylesheet
 from ui.sync_settings import SyncSettingsWidget
 from ui.track_selector import TrackSelectorWidget
+from ui.update_dialog import UpdateDialog
 from utils.file_utils import get_resource_path
 
 
@@ -46,6 +50,8 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self._controller = controller
         self._theme = controller.config.theme
+        self._update_dialog: UpdateDialog | None = None
+        self._pending_update: UpdateInfo | None = None
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setMinimumSize(1024, 700)
@@ -91,6 +97,12 @@ class MainWindow(QMainWindow):
         self._status_badge = QLabel(UI_STATE_LABELS[JobStatus.IDLE])
         self._status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(self._status_badge)
+
+        self._updates_btn = QPushButton("Buscar actualizaciones")
+        self._updates_btn.clicked.connect(
+            lambda: self._controller.check_for_updates(manual=True)
+        )
+        header.addWidget(self._updates_btn)
 
         self._ffmpeg_btn = QPushButton("Configurar FFmpeg")
         self._ffmpeg_btn.clicked.connect(self._open_binary_settings)
@@ -151,6 +163,13 @@ class MainWindow(QMainWindow):
         self._controller.error_occurred.connect(self._on_error_occurred)
         self._controller.log_message.connect(self._progress_panel.append_log)
         self._controller.binary_status_changed.connect(self._on_binary_status_changed)
+        self._controller.update_available.connect(self._on_update_available)
+        self._controller.update_not_available.connect(self._on_update_not_available)
+        self._controller.update_check_failed.connect(self._on_update_check_failed)
+        self._controller.update_download_progress.connect(self._on_update_download_progress)
+        self._controller.update_download_finished.connect(self._on_update_download_finished)
+        self._controller.update_download_failed.connect(self._on_update_download_failed)
+        self._controller.update_download_cancelled.connect(self._on_update_download_cancelled)
 
     def _sync_initial_state(self) -> None:
         cfg = self._controller.config
@@ -246,6 +265,87 @@ class MainWindow(QMainWindow):
 
     def _on_remux_finished(self, result: RemuxResult) -> None:
         self._progress_panel.show_result(result)
+        if self._pending_update is not None:
+            pending = self._pending_update
+            self._pending_update = None
+            self._show_update_dialog(pending)
+
+    def _on_update_available(self, info: UpdateInfo, _manual: bool) -> None:
+        if self._controller.state.status in {JobStatus.PROCESSING, JobStatus.CANCELLING}:
+            self._pending_update = info
+            self._progress_panel.append_log(
+                "INFO",
+                f"Actualización v{info.latest_version} disponible; se mostrará al finalizar el remux.",
+            )
+            return
+        self._show_update_dialog(info)
+
+    def _show_update_dialog(self, info: UpdateInfo) -> None:
+        if self._update_dialog is not None:
+            self._update_dialog.raise_()
+            self._update_dialog.activateWindow()
+            return
+
+        dialog = UpdateDialog(info, parent=self)
+        self._update_dialog = dialog
+        dialog.download_requested.connect(self._controller.start_update_download)
+        dialog.cancel_download_requested.connect(self._controller.cancel_update_download)
+        dialog.skip_version_requested.connect(self._controller.skip_update_version)
+        dialog.finished.connect(lambda _code: setattr(self, "_update_dialog", None))
+        dialog.open()
+
+    def _on_update_not_available(self, info: UpdateInfo, manual: bool) -> None:
+        if manual:
+            QMessageBox.information(
+                self,
+                "Actualizaciones",
+                f"Ya tiene la última versión disponible (v{info.current_version}).",
+            )
+
+    def _on_update_check_failed(self, message: str, manual: bool) -> None:
+        if manual:
+            QMessageBox.warning(
+                self,
+                "Error al buscar actualizaciones",
+                message,
+            )
+
+    def _on_update_download_progress(self, downloaded: int, total: int) -> None:
+        if self._update_dialog is not None:
+            self._update_dialog.set_download_progress(downloaded, total)
+
+    def _on_update_download_finished(self, info: UpdateInfo, downloaded_path: Path) -> None:
+        if info.install_mode in {"onefile", "onedir"}:
+            if self._update_dialog is not None:
+                self._update_dialog.set_installing()
+            applied = self._controller.apply_downloaded_update(info, downloaded_path)
+            if applied:
+                self._progress_panel.append_log(
+                    "INFO",
+                    f"Aplicando actualización v{info.latest_version} y reiniciando...",
+                )
+                if self._update_dialog is not None:
+                    self._update_dialog.accept()
+                QApplication.quit()
+        else:
+            if self._update_dialog is not None:
+                self._update_dialog.accept()
+            QMessageBox.information(
+                self,
+                "Actualización descargada",
+                f"La nueva versión v{info.latest_version} se descargó en:\n{downloaded_path}",
+            )
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(downloaded_path.parent)))
+
+    def _on_update_download_failed(self, message: str) -> None:
+        self._progress_panel.append_log("ERROR", f"Error al descargar actualización: {message}")
+        if self._update_dialog is not None:
+            self._update_dialog.set_download_error(message)
+
+    def _on_update_download_cancelled(self) -> None:
+        self._progress_panel.append_log("WARNING", "Descarga de actualización cancelada.")
+        if self._update_dialog is not None:
+            self._update_dialog.set_download_cancelled()
 
     def _on_error_occurred(self, message: str) -> None:
         self._progress_panel.append_log("ERROR", message)

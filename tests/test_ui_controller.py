@@ -13,11 +13,12 @@ import pytest
 from PySide6.QtWidgets import QApplication, QSplashScreen
 
 from app import UI_STATE_LABELS, AppController
-from models import JobStatus, RemuxProgress, RemuxResult
+from models import JobStatus, RemuxProgress, RemuxResult, UpdateInfo
 from tests.conftest import MediaFactory
 from ui import MainWindow
 from ui.progress_dialog import ProgressPanel
 from ui.splash import create_startup_splash
+from ui.update_dialog import UpdateDialog
 from utils import ConfigManager, HistoryManager
 
 _FORBIDDEN_UI_IMPORTS = {
@@ -305,3 +306,91 @@ def test_startup_splash_creates_and_closes_cleanly(qapp: QApplication) -> None:
     splash.show()
     qapp.processEvents()
     splash.close()
+
+
+class _StubUpdateManager:
+    def __init__(self, info: UpdateInfo) -> None:
+        self._info = info
+        self.install_mode = info.install_mode
+
+    def check_for_updates(self, current_version: str) -> UpdateInfo:
+        return self._info
+
+
+def test_controller_update_check_and_skip_version(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    info = UpdateInfo(
+        current_version="1.1.0",
+        latest_version="1.2.0",
+        tag_name="v1.2.0",
+        release_name="Remux Automation v1.2.0",
+        release_notes="### Novedades\n- Nueva función",
+        html_url="https://github.com/MTDEV2312/REMUX-AUTOMATION/releases/tag/v1.2.0",
+        asset_name="RemuxAutomation-v1.2.0-win64.exe",
+        download_url="https://github.com/MTDEV2312/REMUX-AUTOMATION/releases/download/v1.2.0/RemuxAutomation-v1.2.0-win64.exe",
+        asset_size_bytes=1024,
+        is_update_available=True,
+        install_mode="onefile",
+    )
+    cfg_mgr = ConfigManager(tmp_path / "config.json")
+    hist_mgr = HistoryManager(tmp_path / "history.json")
+    controller = AppController(
+        config_manager=cfg_mgr,
+        history_manager=hist_mgr,
+        update_manager=_StubUpdateManager(info),  # type: ignore[arg-type]
+    )
+    received: list[tuple[UpdateInfo, bool]] = []
+    controller.update_available.connect(lambda upd, manual: received.append((upd, manual)))
+    try:
+        controller.check_for_updates(manual=False)
+        assert _wait_until(qapp, lambda: len(received) == 1) is True
+        assert received[0][0].latest_version == "1.2.0"
+
+        # Skipping persists version and silences subsequent automatic checks.
+        controller.skip_update_version("1.2.0")
+        assert cfg_mgr.load().skipped_update_version == "1.2.0"
+        received.clear()
+        controller.check_for_updates(manual=False)
+        assert _wait_until(qapp, lambda: controller._active_update_check_id is None) is True
+        assert received == []
+
+        # Manual check overrides skipped version.
+        controller.check_for_updates(manual=True)
+        assert _wait_until(qapp, lambda: len(received) == 1) is True
+        assert received[0][1] is True
+    finally:
+        controller.shutdown()
+
+
+def test_update_dialog_progress_and_states(qapp: QApplication) -> None:
+    info = UpdateInfo(
+        current_version="1.1.0",
+        latest_version="1.2.0",
+        tag_name="v1.2.0",
+        release_name="Remux Automation v1.2.0",
+        release_notes="Notas",
+        html_url="https://github.com/MTDEV2312/REMUX-AUTOMATION/releases/tag/v1.2.0",
+        asset_name="RemuxAutomation-v1.2.0-win64.exe",
+        download_url="https://github.com/MTDEV2312/REMUX-AUTOMATION/releases/download/v1.2.0/RemuxAutomation-v1.2.0-win64.exe",
+        asset_size_bytes=1000,
+        is_update_available=True,
+        install_mode="onefile",
+    )
+    dialog = UpdateDialog(info)
+    try:
+        dialog.set_download_progress(500, 1000)
+        assert dialog._progress_bar.maximum() == 100
+        assert dialog._progress_bar.value() == 50
+
+        dialog.set_download_progress(1000, 1000)
+        assert dialog._progress_bar.maximum() == 0
+
+        dialog.set_download_error("Fallo de red")
+        assert dialog.is_downloading is False
+        assert "Fallo de red" in dialog._status_label.text()
+
+        dialog.set_installing()
+        assert dialog._progress_bar.maximum() == 0
+    finally:
+        dialog.close()

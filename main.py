@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.smoke_test:
         QTimer.singleShot(250, window.close)
+    else:
+        QTimer.singleShot(1500, lambda: controller.check_for_updates(manual=False))
 
     try:
         return app.exec()

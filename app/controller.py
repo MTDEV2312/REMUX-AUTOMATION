@@ -7,16 +7,29 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from app.state import UI_STATE_LABELS, AppState
-from app.workers import AnalyzeWorker, RemuxWorker
+from app.state import (
+    APP_REPO_NAME,
+    APP_REPO_OWNER,
+    APP_VERSION,
+    UI_STATE_LABELS,
+    AppState,
+)
+from app.workers import (
+    AnalyzeWorker,
+    RemuxWorker,
+    UpdateCheckWorker,
+    UpdateDownloadWorker,
+)
 from core.ffmpeg_manager import FFmpegManager
 from core.ffprobe_manager import FFprobeManager
 from core.media_analyzer import MediaAnalyzer
 from core.remux_engine import RemuxEngine
 from core.sync_checker import SyncChecker
 from core.track_manager import TrackManager
+from core.updater import UpdateManager
 from models.media_file import MediaFile
 from models.remux_job import JobStatus, NewTrackConfig, RemuxProgress, RemuxResult
+from models.update_info import UpdateInfo
 from utils.config import AppConfig, ConfigManager
 from utils.file_utils import (
     BinaryNotFoundError,
@@ -45,12 +58,20 @@ class AppController(QObject):
     error_occurred = Signal(str)
     log_message = Signal(str, str)
     binary_status_changed = Signal(bool, bool, str)
+    update_available = Signal(object, bool)
+    update_not_available = Signal(object, bool)
+    update_check_failed = Signal(str, bool)
+    update_download_progress = Signal(int, int)
+    update_download_finished = Signal(object, object)
+    update_download_failed = Signal(str)
+    update_download_cancelled = Signal()
 
     def __init__(
         self,
         *,
         config_manager: ConfigManager | None = None,
         history_manager: HistoryManager | None = None,
+        update_manager: UpdateManager | None = None,
         executable_dir: str | Path | None = None,
         parent: QObject | None = None,
     ) -> None:
@@ -73,10 +94,17 @@ class AppController(QObject):
         )
         self._custom_output_name = False
         self._cancel_event = threading.Event()
+        self._update_cancel_event = threading.Event()
         self._active_tasks: dict[int, tuple[QThread, QObject]] = {}
         self._active_job_thread_id: int | None = None
+        self._active_update_check_id: int | None = None
+        self._active_update_download_id: int | None = None
         self._latest_analysis_request: dict[str, int] = {"primary": 0, "secondary": 0}
 
+        self._update_manager = update_manager or UpdateManager(
+            repo_owner=APP_REPO_OWNER,
+            repo_name=APP_REPO_NAME,
+        )
         self._track_manager = TrackManager()
         self._sync_checker = SyncChecker()
         self._ffprobe_manager = FFprobeManager(
@@ -191,6 +219,10 @@ class AppController(QObject):
             self._active_tasks.pop(key, None)
             if self._active_job_thread_id == key:
                 self._active_job_thread_id = None
+            if self._active_update_check_id == key:
+                self._active_update_check_id = None
+            if self._active_update_download_id == key:
+                self._active_update_download_id = None
             worker.deleteLater()
             thread.deleteLater()
 
@@ -597,9 +629,97 @@ class AppController(QObject):
         self._emit_status(JobStatus.ERROR)
         self.error_occurred.emit(error_message)
 
+    def check_for_updates(self, *, manual: bool = False) -> None:
+        """Check GitHub Releases asynchronously for a newer application version."""
+        if not manual and not self._config.auto_check_updates:
+            return
+        if self._active_update_check_id is not None:
+            return
+
+        worker = UpdateCheckWorker(
+            manager=self._update_manager,
+            current_version=APP_VERSION,
+            manual=manual,
+        )
+        thread = self._start_thread_worker(worker)
+        self._active_update_check_id = id(thread)
+
+        worker.finished.connect(self._on_update_check_finished)
+        worker.failed.connect(self._on_update_check_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+
+    def _on_update_check_finished(self, info: UpdateInfo, manual: bool) -> None:
+        if info.is_update_available:
+            if not manual and self._config.skipped_update_version == info.latest_version:
+                self.log_message.emit(
+                    "INFO",
+                    f"Actualización v{info.latest_version} omitida por el usuario.",
+                )
+                return
+            self.log_message.emit(
+                "INFO",
+                f"Nueva versión disponible: v{info.latest_version} (actual: v{info.current_version}).",
+            )
+            self.update_available.emit(info, manual)
+        else:
+            self.update_not_available.emit(info, manual)
+
+    def _on_update_check_failed(self, error_message: str, manual: bool) -> None:
+        self.log_message.emit(
+            "WARNING",
+            f"No se pudo verificar actualizaciones: {error_message}",
+        )
+        self.update_check_failed.emit(error_message, manual)
+
+    def skip_update_version(self, version: str) -> None:
+        """Persist a version string so automatic startup checks stay silent for it."""
+        self._config.skipped_update_version = version.strip()
+        self._config_manager.save(self._config)
+
+    def start_update_download(self, update_info: UpdateInfo) -> None:
+        """Download and verify a release asset asynchronously."""
+        if self._active_update_download_id is not None:
+            return
+        self._update_cancel_event = threading.Event()
+        worker = UpdateDownloadWorker(
+            manager=self._update_manager,
+            update_info=update_info,
+            cancel_event=self._update_cancel_event,
+        )
+        thread = self._start_thread_worker(worker)
+        self._active_update_download_id = id(thread)
+
+        worker.progress.connect(self.update_download_progress.emit)
+        worker.finished.connect(self.update_download_finished.emit)
+        worker.failed.connect(self.update_download_failed.emit)
+        worker.cancelled.connect(self.update_download_cancelled.emit)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.cancelled.connect(thread.quit)
+
+    def cancel_update_download(self) -> None:
+        """Signal cooperative cancellation to the active update download."""
+        self._update_cancel_event.set()
+
+    def apply_downloaded_update(self, update_info: UpdateInfo, downloaded_path: Path) -> bool:
+        """Spawn the detached Windows self-updater script when running as a frozen EXE."""
+        if update_info.install_mode not in {"onefile", "onedir"}:
+            return False
+        try:
+            self._update_manager.launch_windows_self_update(
+                downloaded_path=downloaded_path,
+                install_mode=update_info.install_mode,
+            )
+            return True
+        except Exception as exc:
+            self.update_download_failed.emit(str(exc))
+            return False
+
     def shutdown(self, timeout_ms: int = 5000) -> None:
         """Cancel active work and wait for all background threads before closing."""
         self._cancel_event.set()
+        self._update_cancel_event.set()
         for thread, _ in list(self._active_tasks.values()):
             thread.quit()
             thread.wait(timeout_ms)

@@ -9,7 +9,9 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from core.media_analyzer import MediaAnalyzer
 from core.remux_engine import RemuxEngine
+from core.updater import UpdateCancelledError, UpdateManager
 from models.remux_job import RemuxJob, RemuxProgress
+from models.update_info import UpdateInfo
 
 
 class AnalyzeWorker(QObject):
@@ -85,3 +87,70 @@ class RemuxWorker(QObject):
             self.failed.emit(str(exc))
             return
         self.finished.emit(result)
+
+
+class UpdateCheckWorker(QObject):
+    """Run ``UpdateManager.check_for_updates`` inside a dedicated ``QThread``."""
+
+    finished = Signal(object, bool)
+    failed = Signal(str, bool)
+
+    def __init__(
+        self,
+        *,
+        manager: UpdateManager,
+        current_version: str,
+        manual: bool = False,
+    ) -> None:
+        super().__init__()
+        self._manager = manager
+        self._current_version = current_version
+        self._manual = manual
+
+    @Slot()
+    def run(self) -> None:
+        """Query GitHub Releases and emit update info or error."""
+        try:
+            info = self._manager.check_for_updates(self._current_version)
+        except Exception as exc:
+            self.failed.emit(str(exc), self._manual)
+            return
+        self.finished.emit(info, self._manual)
+
+
+class UpdateDownloadWorker(QObject):
+    """Download and verify a release asset inside a dedicated ``QThread``."""
+
+    progress = Signal(int, int)
+    finished = Signal(object, object)
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        *,
+        manager: UpdateManager,
+        update_info: UpdateInfo,
+        cancel_event: threading.Event,
+    ) -> None:
+        super().__init__()
+        self._manager = manager
+        self._update_info = update_info
+        self._cancel_event = cancel_event
+
+    @Slot()
+    def run(self) -> None:
+        """Download update asset with progress and cancellation support."""
+        try:
+            downloaded_path = self._manager.download_update(
+                self._update_info,
+                progress_callback=self.progress.emit,
+                cancel_event=self._cancel_event,
+            )
+        except UpdateCancelledError:
+            self.cancelled.emit()
+            return
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            return
+        self.finished.emit(self._update_info, downloaded_path)
