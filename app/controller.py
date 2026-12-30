@@ -328,7 +328,8 @@ class AppController(QObject):
 
         self._state.active_analyses += 1
         self._emit_status(JobStatus.ANALYZING)
-        self.log_message.emit("INFO", f"Analizando archivo ({role}): {media_path.name}")
+        role_label = "principal" if role == "primary" else "secundario"
+        self.log_message.emit("INFO", f"Analizando archivo ({role_label}): {media_path.name}")
 
         worker = AnalyzeWorker(
             role=role,
@@ -382,7 +383,8 @@ class AppController(QObject):
             return
 
         self._state.last_error = error_message
-        self.log_message.emit("ERROR", f"Error al analizar archivo ({role}): {error_message}")
+        role_label = "principal" if role == "primary" else "secundario"
+        self.log_message.emit("ERROR", f"Error al analizar archivo ({role_label}): {error_message}")
         self._emit_status(JobStatus.ERROR)
         self.error_occurred.emit(error_message)
 

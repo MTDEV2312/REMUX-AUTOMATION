@@ -115,7 +115,7 @@ def resolve_binary(
             if configured_candidate.is_file():
                 return configured_candidate.resolve()
             raise BinaryNotFoundError(
-                f"Configured path for '{binary_name}' does not exist or is not a file: "
+                f"La ruta configurada para '{binary_name}' no existe o no es un archivo: "
                 f"{raw_configured}"
             )
 
@@ -124,8 +124,8 @@ def resolve_binary(
         return Path(found_on_path).resolve()
 
     raise BinaryNotFoundError(
-        f"Could not locate '{binary_name}'. Place '{exe_name}' inside '{base_dir / 'bin'}', "
-        f"configure its path in settings, or add it to the system PATH."
+        f"No se pudo localizar '{binary_name}'. Coloque '{exe_name}' en '{base_dir / 'bin'}', "
+        "configure su ruta en los ajustes o agréguelo al PATH del sistema."
     )
 
 
@@ -139,29 +139,29 @@ def validate_input_file(path: str | Path) -> Path:
     """Validate that an input media path exists, is a readable file, and is non-empty."""
     raw = os.fspath(path).strip()
     if not raw:
-        raise PathValidationError("Input file path cannot be empty.")
+        raise PathValidationError("La ruta del archivo de entrada no puede estar vacía.")
 
     candidate = Path(raw)
     if not candidate.exists():
-        raise MediaFileNotFoundError(f"Input file does not exist: {candidate}")
+        raise MediaFileNotFoundError(f"El archivo de entrada no existe: {candidate}")
     if not candidate.is_file():
-        raise PathValidationError(f"Input path is not a regular file: {candidate}")
+        raise PathValidationError(f"La ruta de entrada no es un archivo regular: {candidate}")
 
     try:
         with candidate.open("rb") as handle:
             handle.read(1)
     except PermissionError as exc:
-        raise FilePermissionError(f"Read permission denied for file: {candidate}") from exc
+        raise FilePermissionError(f"Permiso de lectura denegado para el archivo: {candidate}") from exc
     except OSError as exc:
-        raise PathValidationError(f"Unable to access input file '{candidate}': {exc}") from exc
+        raise PathValidationError(f"No se pudo acceder al archivo de entrada '{candidate}': {exc}") from exc
 
     try:
         size_bytes = candidate.stat().st_size
     except OSError as exc:
-        raise PathValidationError(f"Unable to stat input file '{candidate}': {exc}") from exc
+        raise PathValidationError(f"No se pudo obtener el tamaño del archivo de entrada '{candidate}': {exc}") from exc
 
     if size_bytes <= 0:
-        raise PathValidationError(f"Input file is empty (0 bytes): {candidate}")
+        raise PathValidationError(f"El archivo de entrada está vacío (0 bytes): {candidate}")
 
     return candidate.resolve()
 
@@ -170,7 +170,7 @@ def validate_distinct_inputs(primary_path: str | Path, secondary_path: str | Pat
     """Ensure primary and secondary source paths do not point to the same file."""
     if normalize_path_key(primary_path) == normalize_path_key(secondary_path):
         raise PathCollisionError(
-            "Primary and secondary source files cannot be the same file."
+            "El archivo principal y el archivo secundario no pueden ser el mismo archivo."
         )
 
 
@@ -182,31 +182,31 @@ def validate_output_path(
     """Validate the destination MKV path against collisions, extension, and overwrite rules."""
     raw = os.fspath(output_path).strip()
     if not raw:
-        raise PathValidationError("Output file path cannot be empty.")
+        raise PathValidationError("La ruta del archivo de salida no puede estar vacía.")
 
     target = Path(raw)
     if target.exists() and target.is_dir():
-        raise PathValidationError(f"Output path points to a directory: {target}")
+        raise PathValidationError(f"La ruta de salida apunta a una carpeta: {target}")
 
     if target.suffix.lower() != ".mkv":
         raise PathValidationError(
-            f"Output file must use the '.mkv' extension, got '{target.suffix or '<none>'}'."
+            f"El archivo de salida debe usar la extensión '.mkv'; se recibió '{target.suffix or '<ninguna>'}'."
         )
 
     parent_dir = target.parent
     if not parent_dir.exists() or not parent_dir.is_dir():
-        raise PathValidationError(f"Output directory does not exist: {parent_dir}")
+        raise PathValidationError(f"La carpeta de destino no existe: {parent_dir}")
 
     target_key = normalize_path_key(target)
     for source in source_paths:
         if source is not None and os.fspath(source).strip():
             if target_key == normalize_path_key(source):
                 raise PathCollisionError(
-                    f"Output path cannot match a source file: {target}"
+                    f"La ruta de salida no puede coincidir con un archivo fuente: {target}"
                 )
 
     if target.exists() and not allow_overwrite:
-        raise OutputFileExistsError(f"Output file already exists: {target}")
+        raise OutputFileExistsError(f"El archivo de salida ya existe: {target}")
 
     return target.resolve(strict=False)
 
@@ -224,7 +224,7 @@ def check_disk_space(
 
     directory = Path(target_dir)
     if not directory.exists() or not directory.is_dir():
-        raise PathValidationError(f"Target directory does not exist: {directory}")
+        raise PathValidationError(f"La carpeta de destino no existe: {directory}")
 
     free_bytes = shutil.disk_usage(directory).free
     needed_bytes = int(required_bytes * safety_margin)
@@ -232,9 +232,9 @@ def check_disk_space(
         needed_mb = needed_bytes / (1024 * 1024)
         free_mb = free_bytes / (1024 * 1024)
         raise InsufficientDiskSpaceError(
-            f"Insufficient free disk space in '{directory}'. "
-            f"Required: {needed_mb:.1f} MB ({needed_bytes} bytes), "
-            f"available: {free_mb:.1f} MB ({free_bytes} bytes)."
+            f"Espacio libre insuficiente en '{directory}'. "
+            f"Requerido: {needed_mb:.1f} MB ({needed_bytes} bytes), "
+            f"disponible: {free_mb:.1f} MB ({free_bytes} bytes)."
         )
     return free_bytes
 

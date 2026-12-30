@@ -91,13 +91,13 @@ class FFprobeManager:
                 creationflags=_CREATE_NO_WINDOW,
             )
         except FileNotFoundError as exc:
-            raise BinaryNotFoundError(f"FFprobe executable not found: {ffprobe_path}") from exc
+            raise BinaryNotFoundError(f"No se encontró el ejecutable de FFprobe: {ffprobe_path}") from exc
         except subprocess.TimeoutExpired as exc:
-            raise FFprobeExecutionError("FFprobe version check timed out.") from exc
+            raise FFprobeExecutionError("Se agotó el tiempo de espera al verificar la versión de FFprobe.") from exc
 
         if result.returncode != 0:
             raise FFprobeExecutionError(
-                f"FFprobe version check failed with exit code {result.returncode}.",
+                f"La verificación de versión de FFprobe falló con código {result.returncode}.",
                 returncode=result.returncode,
                 stderr=result.stderr.strip(),
             )
@@ -134,10 +134,10 @@ class FFprobeManager:
                 creationflags=_CREATE_NO_WINDOW,
             )
         except FileNotFoundError as exc:
-            raise BinaryNotFoundError(f"FFprobe executable not found: {ffprobe_path}") from exc
+            raise BinaryNotFoundError(f"No se encontró el ejecutable de FFprobe: {ffprobe_path}") from exc
         except subprocess.TimeoutExpired as exc:
             raise FFprobeExecutionError(
-                f"FFprobe timed out after {self._timeout_seconds:.1f}s while analyzing: "
+                f"FFprobe agotó el tiempo de espera ({self._timeout_seconds:.1f} s) al analizar: "
                 f"{validated_path}"
             ) from exc
 
@@ -146,32 +146,32 @@ class FFprobeManager:
             stderr_lower = stderr_clean.lower()
             if any(marker in stderr_lower for marker in _INVALID_MEDIA_MARKERS):
                 raise InvalidMediaFileError(
-                    f"File is not a valid or readable media container: {validated_path}. "
-                    f"Details: {stderr_clean}"
+                    f"El archivo no es un contenedor multimedia válido o legible: {validated_path}. "
+                    f"Detalles: {stderr_clean}"
                 )
             raise FFprobeExecutionError(
-                f"FFprobe exited with code {result.returncode} for '{validated_path}'.",
+                f"FFprobe finalizó con código {result.returncode} para '{validated_path}'.",
                 returncode=result.returncode,
                 stderr=stderr_clean,
             )
 
         if not result.stdout.strip():
             raise InvalidMediaFileError(
-                f"FFprobe returned empty output for file: {validated_path}"
+                f"FFprobe devolvió una salida vacía para el archivo: {validated_path}"
             )
 
         try:
             payload = json.loads(result.stdout)
         except json.JSONDecodeError as exc:
             raise FFprobeParseError(
-                f"Failed to parse FFprobe JSON output for '{validated_path}': {exc}"
+                f"No se pudo interpretar la salida JSON de FFprobe para '{validated_path}': {exc}"
             ) from exc
 
         if not isinstance(payload, dict) or (
             "format" not in payload and "streams" not in payload
         ):
             raise InvalidMediaFileError(
-                f"FFprobe output lacked container and stream metadata for: {validated_path}"
+                f"La salida de FFprobe no contiene metadatos de contenedor ni pistas para: {validated_path}"
             )
 
         return payload

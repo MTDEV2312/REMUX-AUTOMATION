@@ -166,11 +166,11 @@ class MediaAnalyzer:
 
         if require_video and not media_file.has_video:
             raise InvalidMediaFileError(
-                f"Media file does not contain a video track: {resolved_path}"
+                f"El archivo multimedia no contiene una pista de video: {resolved_path}"
             )
         if require_audio and not media_file.has_audio:
             raise InvalidMediaFileError(
-                f"Media file does not contain an audio track: {resolved_path}"
+                f"El archivo multimedia no contiene una pista de audio: {resolved_path}"
             )
 
         logger.debug(

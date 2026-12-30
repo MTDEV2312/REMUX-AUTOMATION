@@ -113,13 +113,13 @@ class FFmpegManager:
                 creationflags=_CREATE_NO_WINDOW,
             )
         except FileNotFoundError as exc:
-            raise BinaryNotFoundError(f"FFmpeg executable not found: {ffmpeg_path}") from exc
+            raise BinaryNotFoundError(f"No se encontró el ejecutable de FFmpeg: {ffmpeg_path}") from exc
         except subprocess.TimeoutExpired as exc:
-            raise FFmpegExecutionError("FFmpeg version check timed out.") from exc
+            raise FFmpegExecutionError("Se agotó el tiempo de espera al verificar la versión de FFmpeg.") from exc
 
         if result.returncode != 0:
             raise FFmpegExecutionError(
-                f"FFmpeg version check failed with exit code {result.returncode}.",
+                f"La verificación de versión de FFmpeg falló con código {result.returncode}.",
                 returncode=result.returncode,
                 stderr=result.stderr.strip(),
                 command=tuple(command),
@@ -137,10 +137,10 @@ class FFmpegManager:
         """Run an FFmpeg command with structured progress streaming and safe cancellation."""
         cmd_list = [str(part) for part in command]
         if not cmd_list:
-            raise FFmpegExecutionError("FFmpeg command cannot be empty.")
+            raise FFmpegExecutionError("El comando de FFmpeg no puede estar vacío.")
 
         if cancel_event is not None and cancel_event.is_set():
-            raise FFmpegCancelledError("FFmpeg operation was cancelled before start.")
+            raise FFmpegCancelledError("La operación de FFmpeg fue cancelada antes de iniciar.")
 
         logger.info("Starting FFmpeg process: %s", cmd_list)
         try:
@@ -157,10 +157,10 @@ class FFmpegManager:
                 creationflags=_CREATE_NO_WINDOW,
             )
         except FileNotFoundError as exc:
-            raise BinaryNotFoundError(f"FFmpeg executable not found: {cmd_list[0]}") from exc
+            raise BinaryNotFoundError(f"No se encontró el ejecutable de FFmpeg: {cmd_list[0]}") from exc
         except OSError as exc:
             raise FFmpegExecutionError(
-                f"Failed to launch FFmpeg: {exc}", command=tuple(cmd_list)
+                f"No se pudo iniciar FFmpeg: {exc}", command=tuple(cmd_list)
             ) from exc
 
         stderr_buffer: deque[str] = deque(maxlen=_MAX_STDERR_LINES)
@@ -295,11 +295,11 @@ class FFmpegManager:
 
         stderr_text = "\n".join(stderr_buffer)
         if cancelled_flag.is_set() or (cancel_event is not None and cancel_event.is_set()):
-            raise FFmpegCancelledError("FFmpeg operation was cancelled by user.")
+            raise FFmpegCancelledError("La operación de FFmpeg fue cancelada por el usuario.")
 
         if returncode != 0:
             raise FFmpegExecutionError(
-                f"FFmpeg exited with code {returncode}: {stderr_text or 'no stderr output'}",
+                f"FFmpeg finalizó con código {returncode}: {stderr_text or 'sin salida de error'}",
                 returncode=returncode,
                 stderr=stderr_text,
                 command=tuple(cmd_list),
