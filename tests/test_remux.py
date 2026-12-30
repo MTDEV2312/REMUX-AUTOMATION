@@ -17,7 +17,13 @@ from core import (
     RemuxEngine,
     RemuxEngineError,
 )
-from models import JobStatus, NewTrackConfig, RemuxProgress
+from models import (
+    JobStatus,
+    NewTrackConfig,
+    RemuxProgress,
+    ValidationCheck,
+    ValidationReport,
+)
 from tests.conftest import MediaFactory
 from utils import BinaryNotFoundError, OutputFileExistsError, resolve_binary
 
@@ -151,6 +157,8 @@ class TestRemuxEngineEndToEnd:
         assert result.status == JobStatus.COMPLETED
         assert result.output_path == output_path.resolve()
         assert result.temp_path_preserved is None
+        assert result.validation_report is not None
+        assert result.validation_report.is_valid is True
         assert output_path.is_file()
         assert list(tmp_path.glob("*.tmp.mkv")) == []
         assert progress_updates and progress_updates[-1].percent == 100.0
@@ -464,3 +472,51 @@ class TestRemuxEngineEndToEnd:
         with engine._execution_lock:
             with pytest.raises(RemuxEngineError):
                 engine.execute(job)
+
+    def test_engine_validation_failure_preserves_temp_and_skips_promotion(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video("va.mkv", width=640, height=360, duration=1.0)
+        secondary_path = media_factory.make_audio_only("vb.mka", duration=1.0)
+        output_path = tmp_path / "never_promoted.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        def _failing_validator(job, candidate_path: Path) -> ValidationReport:
+            return ValidationReport(
+                is_valid=False,
+                checks=(
+                    ValidationCheck(
+                        name="simulated_failure",
+                        passed=False,
+                        expected="valid output",
+                        actual="corrupted",
+                        message="Simulated post-remux mismatch.",
+                    ),
+                ),
+                inspected_path=candidate_path,
+                analyzed_output=None,
+                preserved_temp_path=candidate_path,
+                summary_message="Simulated validation failure.",
+            )
+
+        engine = RemuxEngine(output_validator=_failing_validator)
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index
+            ),
+            output_path=output_path,
+        )
+        result = engine.execute(job)
+
+        assert result.status == JobStatus.ERROR
+        assert result.output_path is None
+        assert not output_path.exists()
+        assert result.temp_path_preserved is not None
+        assert result.temp_path_preserved.is_file()
+        assert result.validation_report is not None
+        assert result.validation_report.is_valid is False

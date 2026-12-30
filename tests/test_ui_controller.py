@@ -1,0 +1,183 @@
+"""Headless tests for Phase 7 UI architecture, state labels, controller, and QThread flow."""
+
+from __future__ import annotations
+
+import ast
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from app import UI_STATE_LABELS, AppController
+from models import JobStatus
+from tests.conftest import MediaFactory
+from ui import MainWindow
+from utils import ConfigManager, HistoryManager
+
+_FORBIDDEN_UI_IMPORTS = {
+    "subprocess",
+    "core",
+    "core.ffmpeg_manager",
+    "core.ffprobe_manager",
+    "core.remux_engine",
+    "core.media_analyzer",
+    "core.output_validator",
+}
+
+
+@pytest.fixture(scope="module")
+def qapp() -> QApplication:
+    existing = QApplication.instance()
+    if existing is not None:
+        return existing  # type: ignore[return-value]
+    return QApplication([])
+
+
+def _wait_until(app: QApplication, predicate, timeout_sec: float = 20.0) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_ui_layer_never_imports_core_or_subprocess() -> None:
+    ui_dir = Path(__file__).resolve().parent.parent / "ui"
+    py_files = sorted(ui_dir.glob("*.py"))
+    assert py_files
+
+    for py_file in py_files:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name not in _FORBIDDEN_UI_IMPORTS, (
+                        f"Forbidden import '{alias.name}' in {py_file.name}"
+                    )
+                    assert not alias.name.startswith("core."), (
+                        f"Forbidden core import '{alias.name}' in {py_file.name}"
+                    )
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module not in _FORBIDDEN_UI_IMPORTS, (
+                    f"Forbidden import from '{node.module}' in {py_file.name}"
+                )
+                assert not node.module.startswith("core."), (
+                    f"Forbidden core import from '{node.module}' in {py_file.name}"
+                )
+
+
+def test_all_visual_state_labels_are_defined() -> None:
+    required_statuses = {
+        JobStatus.IDLE,
+        JobStatus.ANALYZING,
+        JobStatus.REVIEW_PENDING,
+        JobStatus.READY,
+        JobStatus.PROCESSING,
+        JobStatus.CANCELLING,
+        JobStatus.CANCELLED,
+        JobStatus.COMPLETED,
+        JobStatus.ERROR,
+    }
+    assert required_statuses.issubset(UI_STATE_LABELS.keys())
+    for status in required_statuses:
+        assert UI_STATE_LABELS[status].strip() != ""
+
+
+def test_main_window_instantiates_and_persists_theme_toggle(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    cfg_mgr = ConfigManager(tmp_path / "config.json")
+    hist_mgr = HistoryManager(tmp_path / "history.json")
+    controller = AppController(config_manager=cfg_mgr, history_manager=hist_mgr)
+    window = MainWindow(controller)
+    try:
+        assert controller.config.theme == "dark"
+        window.toggle_theme()
+        assert cfg_mgr.load().theme == "light"
+        window.toggle_theme()
+        assert cfg_mgr.load().theme == "dark"
+        assert window._status_badge.text() == "Sin archivo seleccionado"
+    finally:
+        controller.shutdown()
+        window.close()
+
+
+def test_headless_end_to_end_remux_flow_via_controller_and_window(
+    qapp: QApplication, media_factory: MediaFactory, tmp_path: Path
+) -> None:
+    primary_path = media_factory.make_video(
+        "ui_primary.mkv",
+        width=1920,
+        height=1080,
+        duration=1.5,
+        audio_specs=[{"codec": "aac", "language": "eng", "default": True}],
+    )
+    secondary_path = media_factory.make_video(
+        "ui_secondary.mkv",
+        width=1280,
+        height=720,
+        duration=1.5,
+        audio_specs=[
+            {"codec": "aac", "language": "eng", "title": "English"},
+            {"codec": "ac3", "language": "spa", "title": "Audio Latino", "channels": 6},
+        ],
+    )
+    out_dir = tmp_path / "ui_out"
+    out_dir.mkdir()
+    out_name = "ui_result.mkv"
+    out_path = out_dir / out_name
+
+    cfg_mgr = ConfigManager(tmp_path / "config.json")
+    hist_mgr = HistoryManager(tmp_path / "history.json")
+    controller = AppController(config_manager=cfg_mgr, history_manager=hist_mgr)
+    window = MainWindow(controller)
+    try:
+        controller.set_primary_file(primary_path)
+        controller.set_secondary_file(secondary_path)
+        analyzed = _wait_until(
+            qapp,
+            lambda: (
+                controller.state.primary_media is not None
+                and controller.state.secondary_media is not None
+                and controller.state.active_analyses == 0
+            ),
+        )
+        assert analyzed is True
+        # Must remain REVIEW_PENDING until user explicitly selects secondary audio track.
+        assert controller.state.status == JobStatus.REVIEW_PENDING
+        assert len(controller.state.audio_candidates) == 2
+
+        chosen_idx = controller.state.audio_candidates[1].stream_index
+        controller.set_selected_audio_stream(chosen_idx)
+        controller.set_output_destination(out_dir, out_name)
+        assert controller.state.status == JobStatus.READY
+        assert window._status_badge.text() == "Listo para procesar"
+
+        started = controller.start_remux()
+        assert started is True
+        assert controller.state.status == JobStatus.PROCESSING
+
+        done = _wait_until(
+            qapp,
+            lambda: controller.state.status in {JobStatus.COMPLETED, JobStatus.ERROR},
+            timeout_sec=30.0,
+        )
+        assert done is True
+        assert controller.state.status == JobStatus.COMPLETED
+        assert out_path.is_file()
+        assert window._status_badge.text() == "Finalizado"
+        assert "Resultado exitoso" in window._progress_panel._summary_label.text()
+
+        entries = hist_mgr.load_entries()
+        assert len(entries) == 1
+        assert entries[0].status == "COMPLETED"
+        assert entries[0].output_file == str(out_path.resolve())
+    finally:
+        controller.shutdown()
+        window.close()
