@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -126,12 +127,13 @@ class MainWindow(QMainWindow):
         root_layout.addStretch(1)
 
         scroll.setWidget(content)
+        self._scroll_area = scroll
         self.setCentralWidget(scroll)
 
     def _connect_signals(self) -> None:
         # UI -> Controller
-        self._file_selector.primary_selected.connect(self._controller.set_primary_file)
-        self._file_selector.secondary_selected.connect(self._controller.set_secondary_file)
+        self._file_selector.primary_selected.connect(self._on_primary_selected)
+        self._file_selector.secondary_selected.connect(self._on_secondary_selected)
         self._track_selector.track_selected.connect(self._controller.set_selected_audio_stream)
         self._track_selector.metadata_changed.connect(self._controller.set_track_metadata)
         self._sync_settings.offset_changed.connect(self._controller.set_sync_offset)
@@ -182,6 +184,14 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self._controller.update_binary_paths(dialog.ffmpeg_path, dialog.ffprobe_path)
 
+    def _on_primary_selected(self, path: str) -> None:
+        self._media_info.set_analyzing("primary")
+        self._controller.set_primary_file(path)
+
+    def _on_secondary_selected(self, path: str) -> None:
+        self._media_info.set_analyzing("secondary")
+        self._controller.set_secondary_file(path)
+
     def _on_status_changed(self, status: JobStatus, label: str) -> None:
         self._status_badge.setText(label)
         self._status_badge.setStyleSheet(build_badge_style(status))
@@ -193,6 +203,20 @@ class MainWindow(QMainWindow):
         self._sync_settings.set_controls_enabled(editing_enabled)
         self._output_selector.set_controls_enabled(editing_enabled)
         self._ffmpeg_btn.setEnabled(not busy)
+
+        if status == JobStatus.ANALYZING:
+            self._progress_panel.set_busy("Analizando archivo multimedia...")
+        elif status == JobStatus.PROCESSING:
+            if not self._progress_panel.is_busy and self._progress_panel._progress_bar.value() == 0:
+                self._progress_panel.set_busy("Preparando remux e iniciando FFmpeg...")
+        elif status == JobStatus.CANCELLING:
+            self._progress_panel.set_busy("Cancelando operación y limpiando temporales...")
+        elif status in {JobStatus.IDLE, JobStatus.REVIEW_PENDING, JobStatus.READY}:
+            if self._progress_panel.is_busy:
+                self._progress_panel.clear_busy("En espera.")
+        elif status == JobStatus.ERROR:
+            if self._progress_panel.is_busy:
+                self._progress_panel.clear_busy("Finalizado con errores.")
 
         can_start = (
             status in {JobStatus.READY, JobStatus.COMPLETED, JobStatus.CANCELLED}
@@ -289,10 +313,14 @@ class MainWindow(QMainWindow):
                 overwrite = True
 
         self._progress_panel.reset_progress()
-        self._controller.start_remux(
+        self._scroll_area.ensureWidgetVisible(self._progress_panel)
+        QApplication.processEvents()
+        started = self._controller.start_remux(
             overwrite=overwrite,
             warnings_confirmed=warnings_confirmed,
         )
+        if not started:
+            self._progress_panel.clear_busy("No se pudo iniciar el remux.")
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Protect against accidental closure while a remux process is running."""

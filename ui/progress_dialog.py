@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog,
@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
 
 from models.remux_job import JobStatus, RemuxProgress, RemuxResult
 
+_SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
 
 class ProgressPanel(QGroupBox):
     """Execution controls, progress bar, live activity console, and result summary."""
@@ -34,6 +36,13 @@ class ProgressPanel(QGroupBox):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("6. Ejecución, progreso y resultado", parent)
         self._last_output_dir: Path | None = None
+        self._spinner_index = 0
+        self._busy_message = ""
+        self._is_busy = False
+        self._spinner_timer = QTimer(self)
+        self._spinner_timer.setInterval(120)
+        self._spinner_timer.timeout.connect(self._on_spinner_tick)
+        self.destroyed.connect(self._spinner_timer.stop)
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -88,22 +97,77 @@ class ProgressPanel(QGroupBox):
         self._summary_label.setObjectName("mutedLabel")
         layout.addWidget(self._summary_label)
 
+    @property
+    def is_busy(self) -> bool:
+        """Return True while the panel is displaying an indeterminate loading state."""
+        return self._is_busy
+
+    def _on_spinner_tick(self) -> None:
+        self._spinner_index = (self._spinner_index + 1) % len(_SPINNER_FRAMES)
+        frame = _SPINNER_FRAMES[self._spinner_index]
+        self._progress_meta.setText(f"{frame} {self._busy_message}")
+
+    def set_busy(self, message: str) -> None:
+        """Switch the progress bar into an animated indeterminate loading state."""
+        self._is_busy = True
+        self._busy_message = message
+        self._progress_bar.setRange(0, 0)
+        self._progress_bar.setTextVisible(False)
+        self._progress_meta.setObjectName("")
+        self._progress_meta.setStyleSheet("")
+        frame = _SPINNER_FRAMES[self._spinner_index]
+        self._progress_meta.setText(f"{frame} {message}")
+        if not self._spinner_timer.isActive():
+            self._spinner_timer.start()
+
+    def clear_busy(self, message: str = "En espera.") -> None:
+        """Exit indeterminate loading mode and restore a resting progress bar."""
+        self._spinner_timer.stop()
+        self._is_busy = False
+        self._busy_message = ""
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._progress_bar.setTextVisible(True)
+        self._progress_meta.setObjectName("mutedLabel")
+        self._progress_meta.setStyleSheet("")
+        self._progress_meta.setText(message)
+
     def set_action_states(self, *, can_start: bool, can_cancel: bool) -> None:
         """Update start and cancel button availability."""
         self._start_btn.setEnabled(can_start)
         self._cancel_btn.setEnabled(can_cancel)
 
     def reset_progress(self) -> None:
-        """Reset progress bar and status label before starting a new remux."""
-        self._progress_bar.setValue(0)
-        self._progress_meta.setText("Iniciando procesamiento...")
+        """Show immediate indeterminate loading before starting a new remux."""
+        self.set_busy("Preparando remux e iniciando FFmpeg...")
         self._open_folder_btn.setEnabled(False)
+        self._summary_label.setStyleSheet("color: #3b82f6; font-weight: 600;")
+        self._summary_label.setText("Procesando remux en curso...")
 
     def update_progress(self, progress: RemuxProgress) -> None:
-        """Render an incoming FFmpeg progress snapshot."""
+        """Render an incoming FFmpeg progress snapshot or validating indicator."""
+        if progress.status_text == "validating":
+            self.set_busy("Validando integridad del archivo MKV generado...")
+            return
+
+        if (
+            progress.out_time_seconds <= 0
+            and progress.percent <= 0
+            and progress.status_text != "end"
+        ):
+            self.set_busy("Iniciando FFmpeg y leyendo archivos fuente...")
+            return
+
+        self._spinner_timer.stop()
+        self._is_busy = False
+        self._busy_message = ""
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setTextVisible(True)
         value = int(round(max(0.0, min(100.0, progress.percent))))
         self._progress_bar.setValue(value)
         speed = f" | Velocidad: {progress.speed}" if progress.speed else ""
+        self._progress_meta.setObjectName("mutedLabel")
+        self._progress_meta.setStyleSheet("")
         self._progress_meta.setText(
             f"Tiempo: {progress.out_time_seconds:.1f} s ({progress.percent:.1f} %){speed}"
         )
@@ -114,6 +178,13 @@ class ProgressPanel(QGroupBox):
 
     def show_result(self, result: RemuxResult) -> None:
         """Display the final remux and validation summary."""
+        self._spinner_timer.stop()
+        self._is_busy = False
+        self._busy_message = ""
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setTextVisible(True)
+        self._progress_meta.setObjectName("mutedLabel")
+        self._progress_meta.setStyleSheet("")
         if result.status == JobStatus.COMPLETED and result.output_path is not None:
             self._progress_bar.setValue(100)
             self._progress_meta.setText(

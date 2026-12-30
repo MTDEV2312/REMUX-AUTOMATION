@@ -10,12 +10,14 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSplashScreen
 
 from app import UI_STATE_LABELS, AppController
-from models import JobStatus
+from models import JobStatus, RemuxProgress, RemuxResult
 from tests.conftest import MediaFactory
 from ui import MainWindow
+from ui.progress_dialog import ProgressPanel
+from ui.splash import create_startup_splash
 from utils import ConfigManager, HistoryManager
 
 _FORBIDDEN_UI_IMPORTS = {
@@ -233,3 +235,73 @@ def test_controller_scenarios_6_and_10_pre_remux_gates(
         assert output_exists is True
     finally:
         controller.shutdown()
+
+
+def test_progress_panel_loading_lifecycle(qapp: QApplication) -> None:
+    panel = ProgressPanel()
+    try:
+        panel.reset_progress()
+        assert panel.is_busy is True
+        assert panel._progress_bar.minimum() == 0
+        assert panel._progress_bar.maximum() == 0
+
+        panel.update_progress(
+            RemuxProgress(
+                percent=0.0,
+                out_time_seconds=0.0,
+                total_duration_seconds=22.0,
+                status_text="continue",
+            )
+        )
+        assert panel.is_busy is True
+        assert panel._progress_bar.minimum() == 0
+        assert panel._progress_bar.maximum() == 0
+
+        panel.update_progress(
+            RemuxProgress(
+                percent=45.0,
+                out_time_seconds=10.0,
+                total_duration_seconds=22.0,
+                speed="50x",
+                status_text="continue",
+            )
+        )
+        assert panel.is_busy is False
+        assert panel._progress_bar.minimum() == 0
+        assert panel._progress_bar.maximum() == 100
+        assert panel._progress_bar.value() == 45
+
+        panel.update_progress(
+            RemuxProgress(
+                percent=100.0,
+                out_time_seconds=22.0,
+                total_duration_seconds=22.0,
+                status_text="validating",
+            )
+        )
+        assert panel.is_busy is True
+        assert panel._progress_bar.minimum() == 0
+        assert panel._progress_bar.maximum() == 0
+
+        result = RemuxResult(
+            job=None,  # type: ignore[arg-type]
+            status=JobStatus.CANCELLED,
+            output_path=None,
+            temp_path_preserved=None,
+            processing_duration_sec=1.0,
+            command=(),
+        )
+        panel.show_result(result)
+        assert panel.is_busy is False
+        assert panel._progress_bar.maximum() == 100
+        assert panel._spinner_timer.isActive() is False
+    finally:
+        panel.close()
+
+
+def test_startup_splash_creates_and_closes_cleanly(qapp: QApplication) -> None:
+    splash = create_startup_splash()
+    assert isinstance(splash, QSplashScreen)
+    splash.show()
+    qapp.processEvents()
+    splash.close()

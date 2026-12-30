@@ -61,6 +61,14 @@ class MediaInfoWidget(QGroupBox):
         layout.setColumnStretch(0, 1)
         layout.setColumnStretch(1, 1)
 
+    def set_analyzing(self, role: str) -> None:
+        """Show immediate loading text while a selected file is analyzed."""
+        target = self._primary_summary if role == "primary" else self._secondary_summary
+        target.setObjectName("mutedLabel")
+        target.setText("Analizando archivo multimedia...")
+        target.style().unpolish(target)
+        target.style().polish(target)
+
     def update_media(self, role: str, media: MediaFile | None) -> None:
         """Populate primary or secondary metadata summary."""
         if role == "primary":
