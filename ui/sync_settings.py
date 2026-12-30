@@ -81,6 +81,7 @@ class SyncSettingsWidget(QGroupBox):
         delta_text = (
             f"  |  Diferencia: {assessment.effective_delta_sec:+.2f} s"
             if assessment.effective_delta_sec is not None
+            and "diferencia" not in assessment.summary.lower()
             else ""
         )
         fps_text = (

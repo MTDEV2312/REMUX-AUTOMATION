@@ -116,7 +116,7 @@ class TestSyncClassification:
         assert result.issue_type == SyncIssueType.EDITION_DIFFERENCE
         assert result.severity == SyncSeverity.CONFIRM_REQUIRED
         assert result.requires_confirmation is True
-        assert any("cuts" in w.lower() or "editions" in w.lower() for w in result.warnings)
+        assert any("cortes" in w.lower() or "ediciones" in w.lower() for w in result.warnings)
 
     def test_scenario_14b_speed_difference_fps_and_pal_ratio(self) -> None:
         # Explicit 23.976 vs 25.000 fps PAL speedup.
@@ -163,6 +163,140 @@ class TestSyncClassification:
         result = SyncChecker().evaluate(primary, secondary, secondary.audio_tracks[0])
         assert result.issue_type == SyncIssueType.UNKNOWN
         assert result.severity == SyncSeverity.WARNING
+        assert result.requires_confirmation is True
+
+    def test_primary_video_shorter_than_own_container_and_audio_aligns_without_false_pal(
+        self,
+    ) -> None:
+        primary = MediaFile(
+            path=Path("Primary_2160p.mkv"),
+            size_bytes=4096,
+            format_name="matroska",
+            duration_seconds=5723.584,
+            video_tracks=(
+                MediaTrack(
+                    stream_index=0,
+                    relative_index=0,
+                    track_type=TrackType.VIDEO,
+                    codec_name="hevc",
+                    width=3840,
+                    height=2160,
+                    fps_float=24000.0 / 1001.0,
+                    duration_seconds=5490.569,
+                    is_default=True,
+                ),
+            ),
+            audio_tracks=(
+                MediaTrack(
+                    stream_index=1,
+                    relative_index=0,
+                    track_type=TrackType.AUDIO,
+                    codec_name="eac3",
+                    language="eng",
+                    channels=6,
+                    sample_rate=48000,
+                    duration_seconds=5723.584,
+                ),
+            ),
+        )
+        secondary = _build_media(
+            "Secondary_1080p.mp4",
+            duration=5724.050,
+            video_fps=24000.0 / 1001.0,
+            audio_duration=5724.032,
+        )
+
+        result = SyncChecker().evaluate(primary, secondary, secondary.audio_tracks[0])
+        assert result.issue_type == SyncIssueType.NONE
+        assert result.severity == SyncSeverity.OK
+        assert result.requires_confirmation is False
+        assert result.can_proceed is True
+        assert result.effective_delta_sec == pytest.approx(0.448, abs=0.01)
+        assert any("video principal termina" in rec.lower() for rec in result.recommendations)
+
+    def test_primary_video_shorter_still_flags_real_fps_mismatch(self) -> None:
+        primary = MediaFile(
+            path=Path("Primary_23976.mkv"),
+            size_bytes=4096,
+            format_name="matroska",
+            duration_seconds=5723.584,
+            video_tracks=(
+                MediaTrack(
+                    stream_index=0,
+                    relative_index=0,
+                    track_type=TrackType.VIDEO,
+                    codec_name="hevc",
+                    width=3840,
+                    height=2160,
+                    fps_float=24000.0 / 1001.0,
+                    duration_seconds=5490.569,
+                    is_default=True,
+                ),
+            ),
+            audio_tracks=(
+                MediaTrack(
+                    stream_index=1,
+                    relative_index=0,
+                    track_type=TrackType.AUDIO,
+                    codec_name="eac3",
+                    language="eng",
+                    channels=6,
+                    sample_rate=48000,
+                    duration_seconds=5723.584,
+                ),
+            ),
+        )
+        secondary = _build_media(
+            "Secondary_25fps.mp4",
+            duration=5724.050,
+            video_fps=25.0,
+            audio_duration=5724.032,
+        )
+
+        result = SyncChecker().evaluate(primary, secondary, secondary.audio_tracks[0])
+        assert result.issue_type == SyncIssueType.SPEED_DIFFERENCE
+        assert result.requires_confirmation is True
+
+    def test_primary_video_shorter_still_flags_unmatched_secondary(self) -> None:
+        primary = MediaFile(
+            path=Path("Primary_23976.mkv"),
+            size_bytes=4096,
+            format_name="matroska",
+            duration_seconds=5723.584,
+            video_tracks=(
+                MediaTrack(
+                    stream_index=0,
+                    relative_index=0,
+                    track_type=TrackType.VIDEO,
+                    codec_name="hevc",
+                    width=3840,
+                    height=2160,
+                    fps_float=24000.0 / 1001.0,
+                    duration_seconds=5490.569,
+                    is_default=True,
+                ),
+            ),
+            audio_tracks=(
+                MediaTrack(
+                    stream_index=1,
+                    relative_index=0,
+                    track_type=TrackType.AUDIO,
+                    codec_name="eac3",
+                    language="eng",
+                    channels=6,
+                    sample_rate=48000,
+                    duration_seconds=5723.584,
+                ),
+            ),
+        )
+        secondary = _build_media(
+            "Secondary_extended.mp4",
+            duration=6000.0,
+            video_fps=24000.0 / 1001.0,
+            audio_duration=6000.0,
+        )
+
+        result = SyncChecker().evaluate(primary, secondary, secondary.audio_tracks[0])
         assert result.requires_confirmation is True
 
 

@@ -34,12 +34,13 @@ class SyncValidationError(RemuxBaseError):
 def _validate_offset_ms(sync_offset_ms: int) -> int:
     if isinstance(sync_offset_ms, bool) or not isinstance(sync_offset_ms, int):
         raise SyncValidationError(
-            f"Sync offset must be an integer in milliseconds, got: {sync_offset_ms!r}."
+            "El ajuste de sincronización debe ser un número entero en milisegundos; "
+            f"se recibió: {sync_offset_ms!r}."
         )
     if abs(sync_offset_ms) > MAX_ABS_OFFSET_MS:
         raise SyncValidationError(
-            f"Sync offset magnitude exceeds allowed limit (±{MAX_ABS_OFFSET_MS} ms): "
-            f"{sync_offset_ms} ms."
+            f"La magnitud del ajuste de sincronización supera el límite permitido "
+            f"(±{MAX_ABS_OFFSET_MS} ms): {sync_offset_ms} ms."
         )
     return sync_offset_ms
 
@@ -94,9 +95,9 @@ class SyncChecker:
                 sync_offset_ms=offset_ms,
                 requires_confirmation=False,
                 can_proceed=False,
-                summary="Primary file does not contain a video track.",
-                warnings=("Cannot evaluate synchronization without a primary video stream.",),
-                recommendations=("Select a primary file containing a valid video track.",),
+                summary="El archivo principal no contiene una pista de video.",
+                warnings=("No se puede evaluar la sincronización sin una pista de video principal.",),
+                recommendations=("Seleccione un archivo principal que contenga una pista de video válida.",),
             )
 
         primary_container_dur = primary_file.duration_seconds
@@ -104,12 +105,54 @@ class SyncChecker:
         primary_track_dur = primary_video.duration_seconds
         secondary_track_dur = selected_track.duration_seconds
 
+        primary_fps = primary_video.fps_float
+        secondary_fps = (
+            secondary_file.primary_video.fps_float
+            if secondary_file.primary_video is not None
+            else None
+        )
+        fps_mismatch = (
+            primary_fps is not None
+            and secondary_fps is not None
+            and abs(primary_fps - secondary_fps) >= FPS_MISMATCH_MIN_DIFF
+        )
+
         base_primary = (
             primary_track_dur if primary_track_dur is not None else primary_container_dur
         )
         base_secondary = (
             secondary_track_dur if secondary_track_dur is not None else secondary_container_dur
         )
+
+        primary_container_reconciled_gap: float | None = None
+        if (
+            not fps_mismatch
+            and primary_track_dur is not None
+            and primary_container_dur is not None
+            and base_secondary is not None
+            and abs(primary_container_dur - primary_track_dur) > ALIGNED_TOLERANCE_SEC
+        ):
+            container_vs_secondary = abs(base_secondary - primary_container_dur)
+            video_vs_secondary = abs(base_secondary - primary_track_dur)
+            primary_audio_durations = [
+                t.duration_seconds
+                for t in primary_file.audio_tracks
+                if t.duration_seconds is not None
+            ]
+            container_matches_primary_audio = (
+                not primary_audio_durations
+                or any(
+                    abs(aud_dur - primary_container_dur) <= CONSTANT_OFFSET_CONFIRM_SEC
+                    for aud_dur in primary_audio_durations
+                )
+            )
+            if (
+                container_vs_secondary <= CONSTANT_OFFSET_CONFIRM_SEC
+                and container_vs_secondary < video_vs_secondary
+                and container_matches_primary_audio
+            ):
+                base_primary = primary_container_dur
+                primary_container_reconciled_gap = primary_container_dur - primary_track_dur
 
         container_delta = (
             secondary_container_dur - primary_container_dur
@@ -132,26 +175,28 @@ class SyncChecker:
             else None
         )
 
-        primary_fps = primary_video.fps_float
-        secondary_fps = (
-            secondary_file.primary_video.fps_float
-            if secondary_file.primary_video is not None
-            else None
-        )
-        fps_mismatch = (
-            primary_fps is not None
-            and secondary_fps is not None
-            and abs(primary_fps - secondary_fps) >= FPS_MISMATCH_MIN_DIFF
-        )
-
         warnings: list[str] = []
         recommendations: list[str] = []
 
+        if primary_container_reconciled_gap is not None:
+            if primary_container_reconciled_gap > 0:
+                recommendations.append(
+                    f"El stream de video principal termina {abs(primary_container_reconciled_gap):.2f} s "
+                    "antes que su propio contenedor/audio (habitual cuando se recortan créditos o "
+                    "silencio final), pero la duración de contenedor/audio coincide con el audio secundario."
+                )
+            else:
+                recommendations.append(
+                    f"El stream de video principal difiere en {abs(primary_container_reconciled_gap):.2f} s "
+                    "respecto a su propio contenedor/audio, pero la duración de contenedor/audio coincide "
+                    "con el audio secundario."
+                )
+
         if offset_ms < 0:
             recommendations.append(
-                "Negative offset trims the start of the secondary audio via '-ss' so primary "
-                "video PTS stays at 0.000. Under stream copy (-c copy), trimming aligns to "
-                "codec packet boundaries (typically ~21-32 ms)."
+                "El desplazamiento negativo recorta el inicio del audio secundario mediante '-ss' para "
+                "que el PTS del video principal permanezca en 0.000. Con copia directa (-c copy), el "
+                "recorte se alinea a límites de paquete del códec (normalmente ~21-32 ms)."
             )
 
         # Hard block when negative offset would trim away the entire secondary audio track.
@@ -176,29 +221,31 @@ class SyncChecker:
                     requires_confirmation=False,
                     can_proceed=False,
                     summary=(
-                        f"Negative offset ({offset_ms} ms) exceeds secondary audio duration "
-                        f"({base_secondary:.2f} s)."
+                        f"El desplazamiento negativo ({offset_ms} ms) supera la duración del "
+                        f"audio secundario ({base_secondary:.2f} s)."
                     ),
                     warnings=(
-                        "Applying this negative offset would discard the entire secondary "
-                        "audio track.",
+                        "Aplicar este desplazamiento negativo descartaría toda la pista de "
+                        "audio secundaria.",
                     ),
-                    recommendations=("Reduce the negative offset magnitude or verify the value.",),
+                    recommendations=(
+                        "Reduzca la magnitud del desplazamiento negativo o verifique el valor.",
+                    ),
                 )
 
         # 1. Missing duration metadata prevents reliable temporal comparison.
         if effective_delta is None or base_primary is None:
             warnings.append(
-                "Duration metadata is missing for one or both sources; automatic temporal "
-                "comparison is incomplete."
+                "Faltan metadatos de duración en una o ambas fuentes; la comparación temporal "
+                "automática está incompleta."
             )
             recommendations.append(
-                "Play both files side by side and verify synchronization after remuxing."
+                "Reproduzca ambos archivos en paralelo y verifique la sincronización tras el remux."
             )
             if fps_mismatch:
                 warnings.append(
-                    f"Frame rate mismatch detected: primary={primary_fps:.3f} fps vs "
-                    f"secondary={secondary_fps:.3f} fps."
+                    f"Diferencia de FPS detectada: principal={primary_fps:.3f} fps vs "
+                    f"secundario={secondary_fps:.3f} fps."
                 )
             return SyncAssessment(
                 issue_type=SyncIssueType.UNKNOWN,
@@ -217,7 +264,7 @@ class SyncChecker:
                 sync_offset_ms=offset_ms,
                 requires_confirmation=True,
                 can_proceed=True,
-                summary="Incomplete duration metadata; manual confirmation required.",
+                summary="Metadatos de duración incompletos; se requiere confirmación manual.",
                 warnings=tuple(warnings),
                 recommendations=tuple(recommendations),
             )
@@ -240,28 +287,28 @@ class SyncChecker:
         if (fps_mismatch and not is_telecine_aligned) or is_pal_ratio:
             if fps_mismatch and primary_fps is not None and secondary_fps is not None:
                 warnings.append(
-                    f"Frame rate mismatch detected ({primary_fps:.3f} fps vs "
-                    f"{secondary_fps:.3f} fps, delta {_format_signed_seconds(effective_delta)})."
+                    f"Diferencia de FPS detectada ({primary_fps:.3f} fps vs "
+                    f"{secondary_fps:.3f} fps, diferencia {_format_signed_seconds(effective_delta)})."
                 )
             if is_pal_ratio and duration_ratio is not None:
                 warnings.append(
-                    f"Duration ratio ({duration_ratio:.4f}) matches a PAL/NTSC speed "
-                    "conversion (for example, 23.976 fps vs 25.000 fps)."
+                    f"La proporción de duración ({duration_ratio:.4f}) coincide con una conversión "
+                    "de velocidad PAL/NTSC (por ejemplo, 23.976 fps vs 25.000 fps)."
                 )
             warnings.append(
-                "A constant millisecond offset (-itsoffset/-ss) cannot fix progressive speed "
-                "drift under stream copy (-c copy); audio will drift out of sync over time."
+                "Un ajuste constante en milisegundos (-itsoffset/-ss) no corrige el desfase "
+                "progresivo con copia directa (-c copy); el audio se desincronizará con el tiempo."
             )
             recommendations.append(
-                "Use an audio source matching the primary frame rate, or conform audio tempo "
-                "externally before remuxing."
+                "Use una fuente de audio con la misma tasa de fotogramas que el video principal, "
+                "o ajuste el tempo del audio externamente antes de remuxear."
             )
             severity = SyncSeverity.CONFIRM_REQUIRED
             requires_confirmation = True
             issue_type = SyncIssueType.SPEED_DIFFERENCE
             summary = (
-                f"Possible speed/FPS difference detected "
-                f"(delta {_format_signed_seconds(effective_delta)})."
+                f"Posible diferencia de velocidad/FPS detectada "
+                f"(diferencia {_format_signed_seconds(effective_delta)})."
             )
 
         # 3. Edition/cut difference (large delta or >2% on long content).
@@ -269,41 +316,41 @@ class SyncChecker:
             base_primary >= 60.0 and (abs_delta / base_primary) > EDITION_RELATIVE_THRESHOLD
         ):
             warnings.append(
-                f"Large duration difference detected ({_format_signed_seconds(effective_delta)}). "
-                "Sources likely correspond to different cuts or editions "
-                "(for example, Theatrical vs Extended/Director's Cut)."
+                f"Se detectó una diferencia de duración grande ({_format_signed_seconds(effective_delta)}). "
+                "Las fuentes probablemente corresponden a diferentes cortes o ediciones "
+                "(por ejemplo, Theatrical vs Extended/Director's Cut)."
             )
             warnings.append(
-                "A single constant offset cannot keep audio synchronized across added, "
-                "removed, or reordered scenes."
+                "Un único desplazamiento constante no mantiene el audio sincronizado si hay "
+                "escenas agregadas, eliminadas o reordenadas."
             )
             recommendations.append(
-                "Verify both releases are the exact same cut before proceeding."
+                "Verifique que ambas versiones sean exactamente el mismo corte antes de continuar."
             )
             issue_type = SyncIssueType.EDITION_DIFFERENCE
             severity = SyncSeverity.CONFIRM_REQUIRED
             requires_confirmation = True
             summary = (
-                f"Likely different editions/cuts "
-                f"(delta {_format_signed_seconds(effective_delta)})."
+                f"Probables ediciones o cortes distintos "
+                f"(diferencia {_format_signed_seconds(effective_delta)})."
             )
 
         # 4. Moderate duration mismatch (15-90 s, credits/intros).
         elif abs_delta > CONSTANT_OFFSET_MAX_SEC:
             warnings.append(
-                f"Moderate duration difference detected ({_format_signed_seconds(effective_delta)}). "
-                "This may indicate trimmed credits, different studio logos, or broadcast edits."
+                f"Se detectó una diferencia de duración moderada ({_format_signed_seconds(effective_delta)}). "
+                "Puede indicar créditos recortados, logotipos distintos o ediciones de emisión."
             )
             recommendations.append(
-                "Check alignment at the beginning, middle, and end of playback before keeping "
-                "the final file."
+                "Compruebe la sincronización al inicio, en la mitad y al final antes de "
+                "conservar el archivo final."
             )
             issue_type = SyncIssueType.DURATION_MISMATCH
             severity = SyncSeverity.CONFIRM_REQUIRED
             requires_confirmation = True
             summary = (
-                f"Duration mismatch detected "
-                f"(delta {_format_signed_seconds(effective_delta)})."
+                f"Diferencia de duración detectada "
+                f"(diferencia {_format_signed_seconds(effective_delta)})."
             )
 
         # 5. Small/intro constant offset (>0.5 s up to 15 s).
@@ -313,18 +360,18 @@ class SyncChecker:
                 severity = SyncSeverity.CONFIRM_REQUIRED
                 requires_confirmation = True
                 warnings.append(
-                    f"Duration differs by {_format_signed_seconds(effective_delta)} "
-                    "(possible studio logo or intro offset)."
+                    f"La duración difiere en {_format_signed_seconds(effective_delta)} "
+                    "(posible diferencia de logotipo o introducción)."
                 )
             else:
                 severity = SyncSeverity.INFO
                 requires_confirmation = False
             recommendations.append(
-                "Compare dialogue timing at the start of both files and enter a manual "
-                "offset in milliseconds if needed."
+                "Compare el tiempo de los diálogos al inicio de ambos archivos e ingrese un "
+                "ajuste manual en milisegundos si es necesario."
             )
             summary = (
-                f"Possible constant offset ({_format_signed_seconds(effective_delta)})."
+                f"Posible desplazamiento constante ({_format_signed_seconds(effective_delta)})."
             )
 
         # 6. Aligned within tolerance.
@@ -333,17 +380,17 @@ class SyncChecker:
             if is_telecine_aligned and primary_fps is not None and secondary_fps is not None:
                 severity = SyncSeverity.WARNING
                 warnings.append(
-                    f"Frame rates differ ({primary_fps:.3f} fps vs {secondary_fps:.3f} fps) "
-                    "but durations match closely (possible telecine/pulldown difference). "
-                    "Verify sync during playback."
+                    f"Las tasas de fotogramas difieren ({primary_fps:.3f} fps vs {secondary_fps:.3f} fps), "
+                    "pero las duraciones coinciden (posible diferencia de telecine/pulldown). "
+                    "Verifique la sincronización durante la reproducción."
                 )
                 summary = (
-                    f"Durations aligned ({_format_signed_seconds(effective_delta)}) "
-                    "with telecine FPS note."
+                    f"Duraciones alineadas ({_format_signed_seconds(effective_delta)}) "
+                    "con nota de FPS telecine."
                 )
             else:
                 severity = SyncSeverity.OK
-                summary = f"Sources aligned (delta {_format_signed_seconds(effective_delta)})."
+                summary = f"Fuentes alineadas (diferencia {_format_signed_seconds(effective_delta)})."
             requires_confirmation = False
 
         logger.debug(
@@ -399,8 +446,8 @@ class SyncChecker:
     ) -> None:
         """Enforce confirmation and hard-block rules before starting FFmpeg."""
         if not assessment.can_proceed:
-            raise SyncValidationError(f"Remux blocked: {assessment.summary}")
+            raise SyncValidationError(f"Remux bloqueado: {assessment.summary}")
         if assessment.requires_confirmation and not warnings_confirmed:
             raise SyncValidationError(
-                f"User confirmation required before remuxing: {assessment.summary}"
+                f"Se requiere confirmación del usuario antes de remuxear: {assessment.summary}"
             )
