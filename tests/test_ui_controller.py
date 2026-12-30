@@ -181,3 +181,55 @@ def test_headless_end_to_end_remux_flow_via_controller_and_window(
     finally:
         controller.shutdown()
         window.close()
+
+
+def test_controller_scenario_9_missing_file_sets_error_state(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    cfg_mgr = ConfigManager(tmp_path / "config.json")
+    hist_mgr = HistoryManager(tmp_path / "history.json")
+    controller = AppController(config_manager=cfg_mgr, history_manager=hist_mgr)
+    errors: list[str] = []
+    controller.error_occurred.connect(errors.append)
+    try:
+        controller.set_primary_file(tmp_path / "does_not_exist.mkv")
+        assert controller.state.status == JobStatus.ERROR
+        assert len(errors) == 1
+    finally:
+        controller.shutdown()
+
+
+def test_controller_scenarios_6_and_10_pre_remux_gates(
+    qapp: QApplication, media_factory: MediaFactory, tmp_path: Path
+) -> None:
+    primary_path = media_factory.make_video("gate_a.mkv", width=640, height=360, duration=1.5)
+    secondary_path = media_factory.make_video("gate_b.mkv", width=640, height=360, duration=4.5)
+    out_dir = tmp_path / "gate_out"
+    out_dir.mkdir()
+    existing_out = out_dir / "already_exists.mkv"
+    existing_out.write_bytes(b"existing-content")
+
+    cfg_mgr = ConfigManager(tmp_path / "config.json")
+    hist_mgr = HistoryManager(tmp_path / "history.json")
+    controller = AppController(config_manager=cfg_mgr, history_manager=hist_mgr)
+    try:
+        controller.set_primary_file(primary_path)
+        controller.set_secondary_file(secondary_path)
+        analyzed = _wait_until(
+            qapp,
+            lambda: (
+                controller.state.primary_media is not None
+                and controller.state.secondary_media is not None
+                and controller.state.active_analyses == 0
+            ),
+        )
+        assert analyzed is True
+        controller.set_selected_audio_stream(controller.state.audio_candidates[0].stream_index)
+        controller.set_output_destination(out_dir, existing_out.name)
+
+        can_start, confirmations, output_exists = controller.check_pre_remux_requirements()
+        assert can_start is True
+        assert len(confirmations) >= 1
+        assert output_exists is True
+    finally:
+        controller.shutdown()

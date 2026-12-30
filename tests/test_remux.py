@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -16,6 +17,8 @@ from core import (
     MediaAnalyzer,
     RemuxEngine,
     RemuxEngineError,
+    SyncValidationError,
+    TrackSelectionError,
 )
 from models import (
     JobStatus,
@@ -520,3 +523,205 @@ class TestRemuxEngineEndToEnd:
         assert result.temp_path_preserved.is_file()
         assert result.validation_report is not None
         assert result.validation_report.is_valid is False
+
+    def test_engine_scenario_4_secondary_multi_audio_imports_only_selected_track(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video(
+            "s4_primary.mkv",
+            width=1920,
+            height=1080,
+            duration=1.5,
+            audio_specs=[{"codec": "aac", "language": "eng", "channels": 2, "default": True}],
+        )
+        secondary_path = media_factory.make_video(
+            "s4_secondary.mp4",
+            width=1280,
+            height=720,
+            duration=1.5,
+            audio_specs=[
+                {"codec": "aac", "language": "eng", "title": "English", "channels": 2},
+                {"codec": "aac", "language": "spa", "title": "Castellano", "channels": 2},
+                {"codec": "ac3", "language": "spa", "title": "Latino", "channels": 6},
+            ],
+        )
+        out_path = tmp_path / "s4_out.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+        engine = RemuxEngine()
+
+        with pytest.raises(TrackSelectionError):
+            engine.prepare_job(
+                primary_file=primary,
+                secondary_file=secondary,
+                track_config=NewTrackConfig(source_stream_index=None),
+                output_path=out_path,
+            )
+
+        chosen = secondary.audio_tracks[2]
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=chosen.stream_index,
+                title="Español Latino",
+                language="spa",
+                is_default=True,
+            ),
+            output_path=out_path,
+        )
+        result = engine.execute(job)
+
+        assert result.status == JobStatus.COMPLETED
+        assert result.validation_report is not None and result.validation_report.is_valid is True
+        out_media = analyzer.analyze(out_path, require_video=True)
+        assert len(out_media.audio_tracks) == 2
+        assert out_media.audio_tracks[0].language == "eng"
+        assert out_media.audio_tracks[0].codec_name == "aac"
+        assert out_media.audio_tracks[0].channels == 2
+        assert out_media.audio_tracks[1].language == "spa"
+        assert out_media.audio_tracks[1].codec_name == "ac3"
+        assert out_media.audio_tracks[1].channels == 6
+        assert out_media.audio_tracks[1].title == "Español Latino"
+
+    def test_engine_scenario_5_unspecified_secondary_language_remuxes_as_spa(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video(
+            "s5_primary.mkv",
+            width=1920,
+            height=1080,
+            duration=1.2,
+            audio_specs=[{"codec": "aac", "language": "eng", "default": True}],
+        )
+        secondary_path = media_factory.make_video(
+            "s5_secondary_und.mkv",
+            width=1280,
+            height=720,
+            duration=1.2,
+            audio_specs=[{"codec": "ac3", "language": None, "channels": 2}],
+        )
+        out_path = tmp_path / "s5_out.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+        assert secondary.audio_tracks[0].is_language_unspecified is True
+
+        engine = RemuxEngine()
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index,
+                title="Español Latino",
+                language="spa",
+                is_default=True,
+            ),
+            output_path=out_path,
+        )
+        result = engine.execute(job)
+
+        assert result.status == JobStatus.COMPLETED
+        assert result.validation_report is not None and result.validation_report.is_valid is True
+        out_media = analyzer.analyze(out_path)
+        assert out_media.audio_tracks[1].language == "spa"
+        assert out_media.audio_tracks[1].title == "Español Latino"
+
+    def test_engine_scenario_6_different_durations_requires_confirmation_then_succeeds(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video(
+            "s6_primary_short.mkv", width=640, height=360, duration=1.5
+        )
+        secondary_path = media_factory.make_video(
+            "s6_secondary_long.mkv", width=640, height=360, duration=4.5
+        )
+        out_path = tmp_path / "s6_out.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+        engine = RemuxEngine()
+
+        with pytest.raises(SyncValidationError):
+            engine.prepare_job(
+                primary_file=primary,
+                secondary_file=secondary,
+                track_config=NewTrackConfig(
+                    source_stream_index=secondary.audio_tracks[0].stream_index
+                ),
+                output_path=out_path,
+                warnings_confirmed=False,
+            )
+
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index
+            ),
+            output_path=out_path,
+            warnings_confirmed=True,
+        )
+        result = engine.execute(job)
+        assert result.status == JobStatus.COMPLETED
+        assert result.validation_report is not None and result.validation_report.is_valid is True
+
+    def test_engine_windows_unicode_spaces_special_chars_and_source_immutability(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        special_dir = tmp_path / "Película (2026) [1080p] & Extras"
+        special_dir.mkdir(parents=True)
+
+        primary_src = media_factory.make_video(
+            "tmp_primary.mov",
+            width=1920,
+            height=1080,
+            duration=1.2,
+            audio_specs=[{"codec": "aac", "language": "eng", "channels": 2, "default": True}],
+        )
+        secondary_src = media_factory.make_video(
+            "tmp_secondary.mp4",
+            width=1280,
+            height=720,
+            duration=1.2,
+            audio_specs=[{"codec": "ac3", "language": "spa", "channels": 2}],
+        )
+
+        primary_path = special_dir / "Video Principal ñáéíóú (1080p).mov"
+        secondary_path = special_dir / "Audio Español Latino & Más (720p).mp4"
+        output_path = special_dir / "Salida Final [Dual 1080p] ñáéíóú.mkv"
+        primary_src.replace(primary_path)
+        secondary_src.replace(secondary_path)
+
+        primary_hash_before = hashlib.sha256(primary_path.read_bytes()).hexdigest()
+        secondary_hash_before = hashlib.sha256(secondary_path.read_bytes()).hexdigest()
+        video_stream_hash_before = _get_video_stream_sha256(primary_path)
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        engine = RemuxEngine()
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index,
+                title="Español Latino",
+                language="spa",
+                is_default=True,
+            ),
+            output_path=output_path,
+        )
+        result = engine.execute(job)
+
+        assert result.status == JobStatus.COMPLETED
+        assert result.validation_report is not None and result.validation_report.is_valid is True
+        assert output_path.is_file()
+        assert _get_video_stream_sha256(output_path) == video_stream_hash_before
+        assert hashlib.sha256(primary_path.read_bytes()).hexdigest() == primary_hash_before
+        assert hashlib.sha256(secondary_path.read_bytes()).hexdigest() == secondary_hash_before
