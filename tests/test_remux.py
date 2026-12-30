@@ -1,0 +1,466 @@
+"""Integration tests for Phase 5 remux engine (FFmpegManager + RemuxEngine)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+from core import (
+    FFmpegCancelledError,
+    FFmpegManager,
+    MediaAnalyzer,
+    RemuxEngine,
+    RemuxEngineError,
+)
+from models import JobStatus, NewTrackConfig, RemuxProgress
+from tests.conftest import MediaFactory
+from utils import BinaryNotFoundError, OutputFileExistsError, resolve_binary
+
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _get_video_stream_sha256(media_path: Path) -> str:
+    ffmpeg = resolve_binary("ffmpeg")
+    result = subprocess.run(
+        [
+            str(ffmpeg),
+            "-v",
+            "error",
+            "-i",
+            str(media_path),
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-f",
+            "streamhash",
+            "-hash",
+            "sha256",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        creationflags=_CREATE_NO_WINDOW,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def _get_packet_pts_times(media_path: Path, stream_selector: str) -> list[float]:
+    ffprobe = resolve_binary("ffprobe")
+    result = subprocess.run(
+        [
+            str(ffprobe),
+            "-v",
+            "error",
+            "-select_streams",
+            stream_selector,
+            "-show_entries",
+            "packet=pts_time",
+            "-of",
+            "json",
+            str(media_path),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        creationflags=_CREATE_NO_WINDOW,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    pts_values: list[float] = []
+    for pkt in payload.get("packets", []):
+        raw = pkt.get("pts_time")
+        if raw is not None and raw != "N/A":
+            pts_values.append(float(raw))
+    return pts_values
+
+
+class TestRemuxEngineEndToEnd:
+    """Real FFmpeg execution tests for RemuxEngine."""
+
+    def test_engine_scenarios_1_and_15_no_reencode_and_progress(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video(
+            "primary_1080p.mkv",
+            width=1920,
+            height=1080,
+            fps="24000/1001",
+            duration=1.5,
+            audio_specs=[
+                {
+                    "codec": "aac",
+                    "language": "eng",
+                    "title": "English Original",
+                    "channels": 2,
+                    "default": True,
+                }
+            ],
+        )
+        secondary_path = media_factory.make_video(
+            "secondary_720p.mkv",
+            width=1280,
+            height=720,
+            fps="24000/1001",
+            duration=1.5,
+            audio_specs=[
+                {
+                    "codec": "ac3",
+                    "language": "spa",
+                    "title": "Audio Latino",
+                    "channels": 6,
+                    "default": False,
+                }
+            ],
+        )
+        output_path = tmp_path / "out_dual.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        engine = RemuxEngine()
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index,
+                title="Español Latino",
+                language="spa",
+                is_default=True,
+            ),
+            output_path=output_path,
+        )
+
+        progress_updates: list[RemuxProgress] = []
+        result = engine.execute(job, progress_callback=progress_updates.append)
+
+        assert result.status == JobStatus.COMPLETED
+        assert result.output_path == output_path.resolve()
+        assert result.temp_path_preserved is None
+        assert output_path.is_file()
+        assert list(tmp_path.glob("*.tmp.mkv")) == []
+        assert progress_updates and progress_updates[-1].percent == 100.0
+
+        # Scenario 15: prove compressed video bitstream is identical bit-for-bit.
+        assert _get_video_stream_sha256(output_path) == _get_video_stream_sha256(primary_path)
+
+        out_media = analyzer.analyze(output_path, require_video=True)
+        assert "matroska" in out_media.format_name
+        assert out_media.primary_video is not None
+        assert out_media.primary_video.resolution_label == "1920x1080"
+        assert len(out_media.audio_tracks) == 2
+        assert out_media.audio_tracks[0].language == "eng"
+        assert out_media.audio_tracks[0].codec_name == "aac"
+        assert out_media.audio_tracks[0].is_default is False
+        assert out_media.audio_tracks[1].language == "spa"
+        assert out_media.audio_tracks[1].codec_name == "ac3"
+        assert out_media.audio_tracks[1].channels == 6
+        assert out_media.audio_tracks[1].title == "Español Latino"
+        assert out_media.audio_tracks[1].is_default is True
+
+    def test_engine_scenarios_2_7_8_multi_audio_subs_and_attachment(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        att_file = tmp_path / "notes_font.ttf"
+        att_file.write_bytes(b"\x00\x01\x00\x00font-stub")
+
+        primary_path = media_factory.make_video(
+            "primary_multi.mkv",
+            width=1920,
+            height=1080,
+            duration=1.5,
+            audio_specs=[
+                {"codec": "ac3", "language": "eng", "channels": 6, "default": True},
+                {"codec": "aac", "language": "jpn", "channels": 2, "default": False},
+            ],
+            subtitle_specs=[
+                {"codec": "srt", "language": "eng"},
+                {"codec": "ass", "language": "spa"},
+            ],
+            attachment=(att_file, "font/ttf"),
+        )
+        secondary_path = media_factory.make_video(
+            "secondary_opus.mkv",
+            width=1280,
+            height=720,
+            duration=1.5,
+            audio_specs=[
+                {"codec": "libopus", "language": "spa", "channels": 2, "sample_rate": 48000}
+            ],
+        )
+        output_path = tmp_path / "out_multi.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        engine = RemuxEngine()
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index,
+                is_default=False,
+            ),
+            output_path=output_path,
+        )
+        result = engine.execute(job)
+
+        assert result.status == JobStatus.COMPLETED
+        out_media = analyzer.analyze(output_path, require_video=True)
+        assert [a.codec_name for a in out_media.audio_tracks] == ["ac3", "aac", "opus"]
+        assert out_media.audio_tracks[0].is_default is True
+        assert out_media.audio_tracks[2].is_default is False
+        assert [s.codec_name for s in out_media.subtitle_tracks] == ["subrip", "ass"]
+        assert len(out_media.attachments) == 1
+        assert out_media.attachments[0].filename == "notes_font.ttf"
+
+    def test_engine_mp4_mov_text_converts_without_video_reencode(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video(
+            "primary_mp4.mp4",
+            width=1280,
+            height=720,
+            duration=1.2,
+            subtitle_specs=[{"codec": "mov_text", "language": "eng", "text": "Hello MP4"}],
+        )
+        secondary_path = media_factory.make_audio_only(
+            "secondary_lat.mka", codec="ac3", language="spa", duration=1.2
+        )
+        output_path = tmp_path / "out_from_mp4.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        engine = RemuxEngine()
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index
+            ),
+            output_path=output_path,
+        )
+        result = engine.execute(job)
+
+        assert result.status == JobStatus.COMPLETED
+        assert _get_video_stream_sha256(output_path) == _get_video_stream_sha256(primary_path)
+        out_media = analyzer.analyze(output_path)
+        assert len(out_media.subtitle_tracks) == 1
+        assert out_media.subtitle_tracks[0].codec_name == "subrip"
+
+    def test_engine_scenario_10_blocks_existing_output_without_overwrite(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video("a.mkv", width=640, height=360, duration=1.0)
+        secondary_path = media_factory.make_audio_only("b.mka", duration=1.0)
+        output_path = tmp_path / "existing.mkv"
+        output_path.write_bytes(b"keep-me-intact")
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+        engine = RemuxEngine()
+
+        with pytest.raises(OutputFileExistsError):
+            engine.prepare_job(
+                primary_file=primary,
+                secondary_file=secondary,
+                track_config=NewTrackConfig(
+                    source_stream_index=secondary.audio_tracks[0].stream_index
+                ),
+                output_path=output_path,
+                overwrite=False,
+            )
+        assert output_path.read_bytes() == b"keep-me-intact"
+
+        job_overwrite = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index
+            ),
+            output_path=output_path,
+            overwrite=True,
+        )
+        result = engine.execute(job_overwrite)
+        assert result.status == JobStatus.COMPLETED
+        assert output_path.read_bytes() != b"keep-me-intact"
+
+    def test_engine_scenario_11_cancellation_cleans_temp_file(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        # Part A: cancel a real slow FFmpeg process mid-flight.
+        ffmpeg = resolve_binary("ffmpeg")
+        cancel_ev = threading.Event()
+        slow_out = tmp_path / "slow.mkv"
+        slow_cmd = [
+            str(ffmpeg),
+            "-hide_banner",
+            "-y",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-loglevel",
+            "error",
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=10:duration=15",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-f",
+            "matroska",
+            str(slow_out),
+        ]
+        timer = threading.Timer(0.3, cancel_ev.set)
+        timer.start()
+        try:
+            with pytest.raises(FFmpegCancelledError):
+                FFmpegManager().run(slow_cmd, total_duration_sec=15.0, cancel_event=cancel_ev)
+        finally:
+            timer.cancel()
+
+        # Part B: cancel via RemuxEngine ensures CANCELLED status and temp cleanup.
+        primary_path = media_factory.make_video("ca.mkv", width=640, height=360, duration=1.0)
+        secondary_path = media_factory.make_audio_only("cb.mka", duration=1.0)
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        engine = RemuxEngine()
+        output_path = tmp_path / "cancelled.mkv"
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index
+            ),
+            output_path=output_path,
+        )
+        # Simulate partial temp file created before cancellation.
+        job.temp_path.write_bytes(b"partial-temp-data")
+        pre_cancelled = threading.Event()
+        pre_cancelled.set()
+
+        result = engine.execute(job, cancel_event=pre_cancelled)
+        assert result.status == JobStatus.CANCELLED
+        assert result.output_path is None
+        assert not job.temp_path.exists()
+        assert not output_path.exists()
+
+    def test_engine_scenario_12_missing_ffmpeg_raises_binary_not_found(
+        self,
+        media_factory: MediaFactory,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        primary_path = media_factory.make_video("ma.mkv", width=640, height=360, duration=1.0)
+        secondary_path = media_factory.make_audio_only("mb.mka", duration=1.0)
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        engine = RemuxEngine(ffmpeg_manager=FFmpegManager(configured_path="", executable_dir=tmp_path))
+        with pytest.raises(BinaryNotFoundError):
+            engine.prepare_job(
+                primary_file=primary,
+                secondary_file=secondary,
+                track_config=NewTrackConfig(
+                    source_stream_index=secondary.audio_tracks[0].stream_index
+                ),
+                output_path=tmp_path / "out.mkv",
+            )
+
+    def test_engine_scenario_13_positive_and_negative_sync_offsets(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video("oa.mkv", width=640, height=360, duration=2.5)
+        secondary_path = media_factory.make_audio_only(
+            "ob.mka", codec="ac3", language="spa", duration=2.5
+        )
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+        engine = RemuxEngine()
+
+        # Positive +500 ms delays new audio while primary video stays at PTS ~0.000.
+        pos_out = tmp_path / "offset_pos.mkv"
+        pos_job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index,
+                sync_offset_ms=500,
+            ),
+            output_path=pos_out,
+        )
+        pos_res = engine.execute(pos_job)
+        assert pos_res.status == JobStatus.COMPLETED
+
+        pos_v_pts = _get_packet_pts_times(pos_out, "v:0")
+        pos_a1_pts = _get_packet_pts_times(pos_out, "a:1")
+        assert pos_v_pts[0] <= 0.05
+        assert 0.40 <= pos_a1_pts[0] <= 0.65
+
+        # Negative -500 ms trims start of secondary audio; primary video stays at PTS ~0.000.
+        neg_out = tmp_path / "offset_neg.mkv"
+        neg_job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index,
+                sync_offset_ms=-500,
+            ),
+            output_path=neg_out,
+        )
+        neg_res = engine.execute(neg_job)
+        assert neg_res.status == JobStatus.COMPLETED
+
+        neg_v_pts = _get_packet_pts_times(neg_out, "v:0")
+        neg_a0_pts = _get_packet_pts_times(neg_out, "a:1")
+        assert neg_v_pts[0] <= 0.05
+        span_seconds = neg_a0_pts[-1] - neg_a0_pts[0]
+        assert span_seconds <= 2.15
+
+    def test_engine_concurrency_guard(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        primary_path = media_factory.make_video("la.mkv", width=640, height=360, duration=1.0)
+        secondary_path = media_factory.make_audio_only("lb.mka", duration=1.0)
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_path, require_video=True)
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+
+        engine = RemuxEngine()
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index
+            ),
+            output_path=tmp_path / "locked.mkv",
+        )
+        with engine._execution_lock:
+            with pytest.raises(RemuxEngineError):
+                engine.execute(job)
