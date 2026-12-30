@@ -163,7 +163,7 @@ class RemuxEngine:
     ) -> RemuxResult:
         """Execute a prepared remux job with cancellation safety and atomic promotion."""
         if not self._execution_lock.acquire(blocking=False):
-            raise RemuxEngineError("A remux operation is already running.")
+            raise RemuxEngineError("Ya hay una operación de remux en ejecución.")
 
         start_time = time.perf_counter()
         warnings: list[str] = []
@@ -186,7 +186,10 @@ class RemuxEngine:
 
             if not job.temp_path.is_file() or job.temp_path.stat().st_size <= 0:
                 safe_delete_file(job.temp_path)
-                msg = f"FFmpeg exited cleanly but temporary output is missing or empty: {job.temp_path}"
+                msg = (
+                    "FFmpeg finalizó sin error, pero el archivo temporal de salida "
+                    f"no existe o está vacío: {job.temp_path}"
+                )
                 job.status = JobStatus.ERROR
                 job.error_message = msg
                 return RemuxResult(
@@ -200,14 +203,29 @@ class RemuxEngine:
                     errors=(msg,),
                 )
 
+            if progress_callback is not None:
+                try:
+                    progress_callback(
+                        RemuxProgress(
+                            percent=100.0,
+                            out_time_seconds=job.primary_file.duration_seconds or 0.0,
+                            total_duration_seconds=job.primary_file.duration_seconds,
+                            speed=None,
+                            total_size_bytes=job.temp_path.stat().st_size,
+                            status_text="validating",
+                        )
+                    )
+                except Exception as cb_exc:
+                    logger.warning("Progress callback failed before validation: %s", cb_exc)
+
             validation_report = self._output_validator(job, job.temp_path)
             if not validation_report.is_valid:
                 msg = (
                     validation_report.summary_message
-                    or "Post-remux validation failed."
+                    or "Falló la validación posterior al remux."
                 )
                 failed_details = [
-                    f"{check.name}: {check.message or f'expected {check.expected}, got {check.actual}'}"
+                    f"{check.name}: {check.message or f'se esperaba {check.expected}, se obtuvo {check.actual}'}"
                     for check in validation_report.critical_failures
                 ]
                 error_tuple = tuple(failed_details) if failed_details else (msg,)
@@ -242,7 +260,10 @@ class RemuxEngine:
 
             if not job.overwrite and job.output_path.exists():
                 safe_delete_file(job.temp_path)
-                msg = f"Output file already exists and overwrite is disabled: {job.output_path}"
+                msg = (
+                    "El archivo de salida ya existe y la sobrescritura está desactivada: "
+                    f"{job.output_path}"
+                )
                 job.status = JobStatus.ERROR
                 job.error_message = msg
                 raise OutputFileExistsError(msg)

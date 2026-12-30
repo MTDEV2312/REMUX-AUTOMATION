@@ -90,10 +90,9 @@ def _make_sample_job(tmp_path: Path) -> tuple[RemuxJob, MediaFile]:
         duration_seconds=10.0,
         video_tracks=primary.video_tracks,
         audio_tracks=(
-            replace(primary.audio_tracks[0], is_default=False),
             MediaTrack(
-                stream_index=2,
-                relative_index=1,
+                stream_index=1,
+                relative_index=0,
                 track_type=TrackType.AUDIO,
                 codec_name="ac3",
                 language="spa",
@@ -102,6 +101,7 @@ def _make_sample_job(tmp_path: Path) -> tuple[RemuxJob, MediaFile]:
                 sample_rate=48000,
                 is_default=True,
             ),
+            replace(primary.audio_tracks[0], stream_index=2, relative_index=1, is_default=False),
         ),
         subtitle_tracks=primary.subtitle_tracks,
     )
@@ -221,23 +221,46 @@ class TestOutputValidatorChecks:
         assert report.is_valid is False
         assert "video_integrity" in _failed_names(report)
 
+    def test_extra_video_track_fails_video_integrity(self, tmp_path: Path) -> None:
+        job, valid_output = _make_sample_job(tmp_path)
+        temp_file = tmp_path / "out.tmp.mkv"
+        temp_file.write_bytes(b"data")
+
+        bogus_cover_video = MediaTrack(
+            stream_index=1,
+            relative_index=1,
+            track_type=TrackType.VIDEO,
+            codec_name="mjpeg",
+            width=300,
+            height=440,
+            fps_float=1000.0,
+            is_default=False,
+        )
+        altered = replace(
+            valid_output,
+            video_tracks=(valid_output.video_tracks[0], bogus_cover_video),
+        )
+        report = OutputValidator(_StubAnalyzer(altered)).validate(job, temp_file)  # type: ignore[arg-type]
+        assert report.is_valid is False
+        assert "video_integrity" in _failed_names(report)
+
     def test_missing_or_altered_audio_tracks_fail(self, tmp_path: Path) -> None:
         job, valid_output = _make_sample_job(tmp_path)
         temp_file = tmp_path / "out.tmp.mkv"
         temp_file.write_bytes(b"data")
 
         # Missing new track altogether.
-        only_orig = replace(valid_output, audio_tracks=(valid_output.audio_tracks[0],))
+        only_orig = replace(valid_output, audio_tracks=(valid_output.audio_tracks[1],))
         rep_missing = OutputValidator(_StubAnalyzer(only_orig)).validate(job, temp_file)  # type: ignore[arg-type]
         assert rep_missing.is_valid is False
         assert "original_audio_tracks" in _failed_names(rep_missing)
         assert "new_audio_track" in _failed_names(rep_missing)
 
-        # Wrong codec on added track and original track.
-        altered_orig = replace(valid_output.audio_tracks[0], codec_name="mp3")
-        altered_new = replace(valid_output.audio_tracks[1], codec_name="aac")
+        # Wrong codec on added track (index 0) and original track (index 1).
+        altered_new = replace(valid_output.audio_tracks[0], codec_name="aac")
+        altered_orig = replace(valid_output.audio_tracks[1], codec_name="mp3")
         rep_codecs = OutputValidator(
-            _StubAnalyzer(replace(valid_output, audio_tracks=(altered_orig, altered_new)))  # type: ignore[arg-type]
+            _StubAnalyzer(replace(valid_output, audio_tracks=(altered_new, altered_orig)))  # type: ignore[arg-type]
         ).validate(job, temp_file)
         assert "original_audio_tracks" in _failed_names(rep_codecs)
         assert "new_audio_track" in _failed_names(rep_codecs)
@@ -250,19 +273,19 @@ class TestOutputValidatorChecks:
         temp_file.write_bytes(b"data")
 
         bad_new = replace(
-            valid_output.audio_tracks[1],
+            valid_output.audio_tracks[0],
             language="eng",
             title="Wrong Title",
             is_default=False,
         )
         rep_meta = OutputValidator(
-            _StubAnalyzer(replace(valid_output, audio_tracks=(valid_output.audio_tracks[0], bad_new)))  # type: ignore[arg-type]
+            _StubAnalyzer(replace(valid_output, audio_tracks=(bad_new, valid_output.audio_tracks[1])))  # type: ignore[arg-type]
         ).validate(job, temp_file)
         assert "new_audio_metadata" in _failed_names(rep_meta)
 
-        dup_orig = replace(valid_output.audio_tracks[0], is_default=True)
+        dup_orig = replace(valid_output.audio_tracks[1], is_default=True)
         rep_dup = OutputValidator(
-            _StubAnalyzer(replace(valid_output, audio_tracks=(dup_orig, valid_output.audio_tracks[1])))  # type: ignore[arg-type]
+            _StubAnalyzer(replace(valid_output, audio_tracks=(valid_output.audio_tracks[0], dup_orig)))  # type: ignore[arg-type]
         ).validate(job, temp_file)
         assert "new_audio_metadata" in _failed_names(rep_dup)
 

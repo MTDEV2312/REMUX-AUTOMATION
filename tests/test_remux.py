@@ -174,14 +174,14 @@ class TestRemuxEngineEndToEnd:
         assert out_media.primary_video is not None
         assert out_media.primary_video.resolution_label == "1920x1080"
         assert len(out_media.audio_tracks) == 2
-        assert out_media.audio_tracks[0].language == "eng"
-        assert out_media.audio_tracks[0].codec_name == "aac"
-        assert out_media.audio_tracks[0].is_default is False
-        assert out_media.audio_tracks[1].language == "spa"
-        assert out_media.audio_tracks[1].codec_name == "ac3"
-        assert out_media.audio_tracks[1].channels == 6
-        assert out_media.audio_tracks[1].title == "Español Latino"
-        assert out_media.audio_tracks[1].is_default is True
+        assert out_media.audio_tracks[0].language == "spa"
+        assert out_media.audio_tracks[0].codec_name == "ac3"
+        assert out_media.audio_tracks[0].channels == 6
+        assert out_media.audio_tracks[0].title == "Español Latino"
+        assert out_media.audio_tracks[0].is_default is True
+        assert out_media.audio_tracks[1].language == "eng"
+        assert out_media.audio_tracks[1].codec_name == "aac"
+        assert out_media.audio_tracks[1].is_default is False
 
     def test_engine_scenarios_2_7_8_multi_audio_subs_and_attachment(
         self, media_factory: MediaFactory, tmp_path: Path
@@ -430,9 +430,9 @@ class TestRemuxEngineEndToEnd:
         assert pos_res.status == JobStatus.COMPLETED
 
         pos_v_pts = _get_packet_pts_times(pos_out, "v:0")
-        pos_a1_pts = _get_packet_pts_times(pos_out, "a:1")
+        pos_a0_pts = _get_packet_pts_times(pos_out, "a:0")
         assert pos_v_pts[0] <= 0.05
-        assert 0.40 <= pos_a1_pts[0] <= 0.65
+        assert 0.40 <= pos_a0_pts[0] <= 0.65
 
         # Negative -500 ms trims start of secondary audio; primary video stays at PTS ~0.000.
         neg_out = tmp_path / "offset_neg.mkv"
@@ -449,7 +449,7 @@ class TestRemuxEngineEndToEnd:
         assert neg_res.status == JobStatus.COMPLETED
 
         neg_v_pts = _get_packet_pts_times(neg_out, "v:0")
-        neg_a0_pts = _get_packet_pts_times(neg_out, "a:1")
+        neg_a0_pts = _get_packet_pts_times(neg_out, "a:0")
         assert neg_v_pts[0] <= 0.05
         span_seconds = neg_a0_pts[-1] - neg_a0_pts[0]
         assert span_seconds <= 2.15
@@ -578,13 +578,13 @@ class TestRemuxEngineEndToEnd:
         assert result.validation_report is not None and result.validation_report.is_valid is True
         out_media = analyzer.analyze(out_path, require_video=True)
         assert len(out_media.audio_tracks) == 2
-        assert out_media.audio_tracks[0].language == "eng"
-        assert out_media.audio_tracks[0].codec_name == "aac"
-        assert out_media.audio_tracks[0].channels == 2
-        assert out_media.audio_tracks[1].language == "spa"
-        assert out_media.audio_tracks[1].codec_name == "ac3"
-        assert out_media.audio_tracks[1].channels == 6
-        assert out_media.audio_tracks[1].title == "Español Latino"
+        assert out_media.audio_tracks[0].language == "spa"
+        assert out_media.audio_tracks[0].codec_name == "ac3"
+        assert out_media.audio_tracks[0].channels == 6
+        assert out_media.audio_tracks[0].title == "Español Latino"
+        assert out_media.audio_tracks[1].language == "eng"
+        assert out_media.audio_tracks[1].codec_name == "aac"
+        assert out_media.audio_tracks[1].channels == 2
 
     def test_engine_scenario_5_unspecified_secondary_language_remuxes_as_spa(
         self, media_factory: MediaFactory, tmp_path: Path
@@ -627,8 +627,8 @@ class TestRemuxEngineEndToEnd:
         assert result.status == JobStatus.COMPLETED
         assert result.validation_report is not None and result.validation_report.is_valid is True
         out_media = analyzer.analyze(out_path)
-        assert out_media.audio_tracks[1].language == "spa"
-        assert out_media.audio_tracks[1].title == "Español Latino"
+        assert out_media.audio_tracks[0].language == "spa"
+        assert out_media.audio_tracks[0].title == "Español Latino"
 
     def test_engine_scenario_6_different_durations_requires_confirmation_then_succeeds(
         self, media_factory: MediaFactory, tmp_path: Path
@@ -725,3 +725,126 @@ class TestRemuxEngineEndToEnd:
         assert _get_video_stream_sha256(output_path) == video_stream_hash_before
         assert hashlib.sha256(primary_path.read_bytes()).hexdigest() == primary_hash_before
         assert hashlib.sha256(secondary_path.read_bytes()).hexdigest() == secondary_hash_before
+
+    def test_engine_omits_attached_pic_cover_art_and_keeps_single_video_stream(
+        self, media_factory: MediaFactory, tmp_path: Path
+    ) -> None:
+        ffmpeg = resolve_binary("ffmpeg")
+        cover_jpg = tmp_path / "cover.jpg"
+        gen_cover = subprocess.run(
+            [
+                str(ffmpeg),
+                "-hide_banner",
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=64x64:d=1",
+                "-frames:v",
+                "1",
+                str(cover_jpg),
+            ],
+            capture_output=True,
+            text=True,
+            shell=False,
+            creationflags=_CREATE_NO_WINDOW,
+            timeout=30,
+        )
+        assert gen_cover.returncode == 0, gen_cover.stderr
+
+        base_primary = media_factory.make_video(
+            "base_primary.mkv",
+            width=640,
+            height=360,
+            duration=1.2,
+            audio_specs=[{"codec": "aac", "language": "eng", "default": True}],
+        )
+        primary_with_cover = tmp_path / "primary_with_cover.mkv"
+        attach_res = subprocess.run(
+            [
+                str(ffmpeg),
+                "-hide_banner",
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(base_primary),
+                "-i",
+                str(cover_jpg),
+                "-map",
+                "0",
+                "-map",
+                "1:0",
+                "-c",
+                "copy",
+                "-disposition:v:1",
+                "attached_pic",
+                "-metadata:s:v:1",
+                "mimetype=image/jpeg",
+                "-metadata:s:v:1",
+                "filename=cover.jpg",
+                "-f",
+                "matroska",
+                str(primary_with_cover),
+            ],
+            capture_output=True,
+            text=True,
+            shell=False,
+            creationflags=_CREATE_NO_WINDOW,
+            timeout=30,
+        )
+        assert attach_res.returncode == 0, attach_res.stderr
+
+        # Wait: verify whether FFmpeg wrote cover.jpg as attached_pic; if not, test
+        # MediaAnalyzer/RemuxEngine with an explicit attached_pic snapshot too.
+        secondary_path = media_factory.make_video(
+            "cover_secondary.mkv",
+            width=640,
+            height=360,
+            duration=1.2,
+            audio_specs=[{"codec": "ac3", "language": "spa", "channels": 2}],
+        )
+        output_path = tmp_path / "cover_out.mkv"
+
+        analyzer = MediaAnalyzer()
+        primary = analyzer.analyze(primary_with_cover, require_video=True)
+        # Ensure we test the exact attached_pic scenario even if FFmpeg's muxer
+        # normalizes disposition=0 on synthetic fixture generation.
+        from dataclasses import replace
+
+        if not primary.attached_pics and len(primary.video_tracks) == 2:
+            primary = replace(
+                primary,
+                video_tracks=(primary.video_tracks[0],),
+                attached_pics=(replace(primary.video_tracks[1], is_attached_pic=True),),
+            )
+        assert len(primary.attached_pics) == 1
+
+        secondary = analyzer.analyze(secondary_path, require_audio=True)
+        engine = RemuxEngine()
+        job = engine.prepare_job(
+            primary_file=primary,
+            secondary_file=secondary,
+            track_config=NewTrackConfig(
+                source_stream_index=secondary.audio_tracks[0].stream_index,
+                title="Español Latino",
+                language="spa",
+                is_default=True,
+            ),
+            output_path=output_path,
+        )
+        result = engine.execute(job)
+
+        assert result.status == JobStatus.COMPLETED
+        assert result.validation_report is not None and result.validation_report.is_valid is True
+        assert any("portada" in w.lower() for w in result.warnings)
+        out_media = analyzer.analyze(output_path, require_video=True)
+        assert len(out_media.video_tracks) == 1
+        assert out_media.video_tracks[0].codec_name == "h264"
+        assert out_media.audio_tracks[0].language == "spa"
+        assert out_media.audio_tracks[0].is_default is True
+        assert out_media.audio_tracks[1].language == "eng"
+        assert out_media.audio_tracks[1].is_default is False
+        assert _get_video_stream_sha256(output_path) == _get_video_stream_sha256(base_primary)

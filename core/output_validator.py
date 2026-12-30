@@ -26,6 +26,12 @@ def _normalize_subtitle_codec(codec_name: str) -> str:
     return lower
 
 
+def _resolve_new_audio_output_index(job: RemuxJob) -> int:
+    if job.track_plan is not None:
+        return job.track_plan.new_audio_output_index
+    return 0 if job.track_config.is_default else len(job.primary_file.audio_tracks)
+
+
 def _compute_expected_duration(job: RemuxJob) -> float | None:
     primary_dur = job.primary_file.duration_seconds
     secondary_dur: float | None = None
@@ -75,9 +81,9 @@ class OutputValidator:
                 ValidationCheck(
                     name="file_exists",
                     passed=False,
-                    expected="existing non-empty file",
-                    actual="missing",
-                    message=f"Output file does not exist: {path}",
+                    expected="archivo existente y no vacío",
+                    actual="inexistente",
+                    message=f"El archivo de salida no existe: {path}",
                 )
             )
             return ValidationReport(
@@ -86,7 +92,7 @@ class OutputValidator:
                 inspected_path=path,
                 analyzed_output=None,
                 preserved_temp_path=None,
-                summary_message="Validation failed: output file is missing.",
+                summary_message="Validación fallida: el archivo de salida no existe.",
             )
 
         try:
@@ -96,9 +102,9 @@ class OutputValidator:
                 ValidationCheck(
                     name="file_exists",
                     passed=False,
-                    expected="readable non-empty file",
-                    actual="unreadable",
-                    message=f"Could not stat output file '{path}': {exc}",
+                    expected="archivo legible y no vacío",
+                    actual="ilegible",
+                    message=f"No se pudo leer la información del archivo de salida '{path}': {exc}",
                 )
             )
             return ValidationReport(
@@ -107,7 +113,7 @@ class OutputValidator:
                 inspected_path=path,
                 analyzed_output=None,
                 preserved_temp_path=None,
-                summary_message="Validation failed: output file could not be accessed.",
+                summary_message="Validación fallida: no se pudo acceder al archivo de salida.",
             )
 
         if size_bytes <= 0:
@@ -115,9 +121,9 @@ class OutputValidator:
                 ValidationCheck(
                     name="file_exists",
                     passed=False,
-                    expected="size > 0 bytes",
+                    expected="tamaño > 0 bytes",
                     actual="0 bytes",
-                    message=f"Output file is empty (0 bytes): {path}",
+                    message=f"El archivo de salida está vacío (0 bytes): {path}",
                 )
             )
             return ValidationReport(
@@ -126,14 +132,14 @@ class OutputValidator:
                 inspected_path=path,
                 analyzed_output=None,
                 preserved_temp_path=None,
-                summary_message="Validation failed: output file is empty (0 bytes).",
+                summary_message="Validación fallida: el archivo de salida está vacío (0 bytes).",
             )
 
         checks.append(
             ValidationCheck(
                 name="file_exists",
                 passed=True,
-                expected="size > 0 bytes",
+                expected="tamaño > 0 bytes",
                 actual=f"{size_bytes} bytes",
             )
         )
@@ -146,8 +152,8 @@ class OutputValidator:
                 ValidationCheck(
                     name="ffprobe_readable",
                     passed=False,
-                    expected="valid multimedia container",
-                    actual="unreadable/invalid",
+                    expected="contenedor multimedia válido",
+                    actual="ilegible/inválido",
                     message=str(exc),
                 )
             )
@@ -157,7 +163,7 @@ class OutputValidator:
                 inspected_path=path,
                 analyzed_output=None,
                 preserved_temp_path=path,
-                summary_message=f"Validation failed: FFprobe could not read output ({exc}).",
+                summary_message=f"Validación fallida: FFprobe no pudo leer la salida ({exc}).",
             )
 
         # 2. Container is Matroska (MKV).
@@ -167,8 +173,8 @@ class OutputValidator:
                 name="container_mkv",
                 passed=is_mkv,
                 expected="matroska",
-                actual=output_media.format_name or "unknown",
-                message="" if is_mkv else f"Expected Matroska container, got '{output_media.format_name}'.",
+                actual=output_media.format_name or "desconocido",
+                message="" if is_mkv else f"Se esperaba un contenedor Matroska y se obtuvo '{output_media.format_name}'.",
             )
         )
 
@@ -176,7 +182,7 @@ class OutputValidator:
         checks.append(self._check_video_integrity(job.primary_file, output_media))
 
         # 4. Original audio tracks preserved in order.
-        checks.append(self._check_original_audio_tracks(job.primary_file, output_media))
+        checks.append(self._check_original_audio_tracks(job, output_media))
 
         # 5. New secondary audio track present with expected technical properties.
         checks.append(self._check_new_audio_track(job, output_media))
@@ -198,13 +204,13 @@ class OutputValidator:
         is_valid = len(critical_failures) == 0
 
         if is_valid:
-            summary = f"Validation passed ({len(checks)}/{len(checks)} checks OK)."
+            summary = f"Validación correcta ({len(checks)}/{len(checks)} comprobaciones OK)."
             preserved = None
             logger.info("Output validation PASSED for '%s'.", path)
         else:
             failed_names = ", ".join(check.name for check in critical_failures)
             summary = (
-                f"Validation failed ({len(critical_failures)} critical issue(s)): "
+                f"Validación fallida ({len(critical_failures)} problema(s) crítico(s)): "
                 f"{failed_names}."
             )
             preserved = path
@@ -228,27 +234,31 @@ class OutputValidator:
             return ValidationCheck(
                 name="video_integrity",
                 passed=False,
-                expected="primary source video track",
-                actual="missing in source",
-                message="Source media lacked a primary video track.",
+                expected="pista de video principal de origen",
+                actual="faltante en el origen",
+                message="El archivo de origen no contiene una pista de video principal.",
             )
         if out_video is None:
             return ValidationCheck(
                 name="video_integrity",
                 passed=False,
                 expected=f"{src_video.codec_name} {src_video.resolution_label}",
-                actual="missing",
-                message="Output file does not contain a video track.",
+                actual="faltante",
+                message="El archivo de salida no contiene una pista de video.",
             )
 
         mismatches: list[str] = []
+        if len(output_media.video_tracks) != 1:
+            mismatches.append(
+                f"cantidad de pistas de video {len(output_media.video_tracks)} != 1"
+            )
         if out_video.codec_name.lower() != src_video.codec_name.lower():
             mismatches.append(
-                f"codec {out_video.codec_name} != {src_video.codec_name}"
+                f"códec {out_video.codec_name} != {src_video.codec_name}"
             )
         if out_video.width != src_video.width or out_video.height != src_video.height:
             mismatches.append(
-                f"resolution {out_video.resolution_label} != {src_video.resolution_label}"
+                f"resolución {out_video.resolution_label} != {src_video.resolution_label}"
             )
         if (
             src_video.fps_float is not None
@@ -260,11 +270,11 @@ class OutputValidator:
             )
 
         expected = (
-            f"{src_video.codec_name} {src_video.resolution_label or 'unknown'}"
+            f"{src_video.codec_name} {src_video.resolution_label or 'desconocido'}"
             + (f" @ {src_video.fps_float:.3f} fps" if src_video.fps_float else "")
         )
         actual = (
-            f"{out_video.codec_name} {out_video.resolution_label or 'unknown'}"
+            f"{out_video.codec_name} {out_video.resolution_label or 'desconocido'}"
             + (f" @ {out_video.fps_float:.3f} fps" if out_video.fps_float else "")
         )
         return ValidationCheck(
@@ -276,8 +286,9 @@ class OutputValidator:
         )
 
     def _check_original_audio_tracks(
-        self, primary_file: MediaFile, output_media: MediaFile
+        self, job: RemuxJob, output_media: MediaFile
     ) -> ValidationCheck:
+        primary_file = job.primary_file
         expected_orig_count = len(primary_file.audio_tracks)
         expected_total_count = expected_orig_count + 1
         actual_total_count = len(output_media.audio_tracks)
@@ -286,31 +297,36 @@ class OutputValidator:
             return ValidationCheck(
                 name="original_audio_tracks",
                 passed=False,
-                expected=f"{expected_total_count} total audio tracks",
-                actual=f"{actual_total_count} total audio tracks",
+                expected=f"{expected_total_count} pistas de audio en total",
+                actual=f"{actual_total_count} pistas de audio en total",
                 message=(
-                    f"Expected {expected_total_count} audio tracks "
-                    f"({expected_orig_count} original + 1 added), got {actual_total_count}."
+                    f"Se esperaban {expected_total_count} pistas de audio "
+                    f"({expected_orig_count} originales + 1 agregada) y se obtuvieron {actual_total_count}."
                 ),
             )
 
+        new_idx = _resolve_new_audio_output_index(job)
+        actual_original_tracks = [
+            track for i, track in enumerate(output_media.audio_tracks) if i != new_idx
+        ]
+
         mismatches: list[str] = []
         for idx, src_audio in enumerate(primary_file.audio_tracks):
-            out_audio = output_media.audio_tracks[idx]
+            out_audio = actual_original_tracks[idx]
             if out_audio.codec_name.lower() != src_audio.codec_name.lower():
                 mismatches.append(
-                    f"a:{idx} codec {out_audio.codec_name} != {src_audio.codec_name}"
+                    f"a:{idx} códec {out_audio.codec_name} != {src_audio.codec_name}"
                 )
             if src_audio.channels is not None and out_audio.channels != src_audio.channels:
                 mismatches.append(
-                    f"a:{idx} channels {out_audio.channels} != {src_audio.channels}"
+                    f"a:{idx} canales {out_audio.channels} != {src_audio.channels}"
                 )
             if (
                 src_audio.sample_rate is not None
                 and out_audio.sample_rate != src_audio.sample_rate
             ):
                 mismatches.append(
-                    f"a:{idx} sample_rate {out_audio.sample_rate} != {src_audio.sample_rate}"
+                    f"a:{idx} frecuencia {out_audio.sample_rate} != {src_audio.sample_rate}"
                 )
             if (
                 not src_audio.is_language_unspecified
@@ -318,17 +334,17 @@ class OutputValidator:
                 != str(src_audio.language).strip().lower()
             ):
                 mismatches.append(
-                    f"a:{idx} language {out_audio.language} != {src_audio.language}"
+                    f"a:{idx} idioma {out_audio.language} != {src_audio.language}"
                 )
 
         return ValidationCheck(
             name="original_audio_tracks",
             passed=len(mismatches) == 0,
-            expected=f"{expected_orig_count} original audio track(s) preserved",
+            expected=f"{expected_orig_count} pista(s) de audio original(es) conservada(s)",
             actual=(
-                f"{expected_orig_count} preserved"
+                f"{expected_orig_count} conservada(s)"
                 if not mismatches
-                else f"{len(mismatches)} mismatch(es)"
+                else f"{len(mismatches)} discrepancia(s)"
             ),
             message="; ".join(mismatches),
         )
@@ -336,14 +352,14 @@ class OutputValidator:
     def _check_new_audio_track(
         self, job: RemuxJob, output_media: MediaFile
     ) -> ValidationCheck:
-        new_idx = len(job.primary_file.audio_tracks)
+        new_idx = _resolve_new_audio_output_index(job)
         if len(output_media.audio_tracks) <= new_idx:
             return ValidationCheck(
                 name="new_audio_track",
                 passed=False,
-                expected=f"added audio track at index a:{new_idx}",
-                actual="missing",
-                message=f"Added audio track at index a:{new_idx} is missing.",
+                expected=f"pista de audio agregada en el índice a:{new_idx}",
+                actual="faltante",
+                message=f"Falta la pista de audio agregada en el índice a:{new_idx}.",
             )
 
         out_new = output_media.audio_tracks[new_idx]
@@ -362,22 +378,22 @@ class OutputValidator:
             return ValidationCheck(
                 name="new_audio_track",
                 passed=False,
-                expected="selected secondary audio track reference",
-                actual="missing",
-                message="Could not locate reference secondary track for comparison.",
+                expected="referencia a la pista secundaria seleccionada",
+                actual="faltante",
+                message="No se pudo localizar la pista secundaria de referencia para comparar.",
             )
 
         mismatches: list[str] = []
         if out_new.codec_name.lower() != src_new.codec_name.lower():
-            mismatches.append(f"codec {out_new.codec_name} != {src_new.codec_name}")
+            mismatches.append(f"códec {out_new.codec_name} != {src_new.codec_name}")
         if src_new.channels is not None and out_new.channels != src_new.channels:
-            mismatches.append(f"channels {out_new.channels} != {src_new.channels}")
+            mismatches.append(f"canales {out_new.channels} != {src_new.channels}")
         if (
             src_new.sample_rate is not None
             and out_new.sample_rate != src_new.sample_rate
         ):
             mismatches.append(
-                f"sample_rate {out_new.sample_rate} != {src_new.sample_rate}"
+                f"frecuencia {out_new.sample_rate} != {src_new.sample_rate}"
             )
 
         expected = (
@@ -397,14 +413,14 @@ class OutputValidator:
     def _check_new_audio_metadata(
         self, job: RemuxJob, output_media: MediaFile
     ) -> ValidationCheck:
-        new_idx = len(job.primary_file.audio_tracks)
+        new_idx = _resolve_new_audio_output_index(job)
         if len(output_media.audio_tracks) <= new_idx:
             return ValidationCheck(
                 name="new_audio_metadata",
                 passed=False,
-                expected="language/title/default metadata on added track",
-                actual="missing track",
-                message=f"Added audio track at index a:{new_idx} is missing.",
+                expected="metadatos de idioma/título/predeterminada en la pista agregada",
+                actual="pista faltante",
+                message=f"Falta la pista de audio agregada en el índice a:{new_idx}.",
             )
 
         out_new = output_media.audio_tracks[new_idx]
@@ -415,15 +431,15 @@ class OutputValidator:
         mismatches: list[str] = []
         actual_lang = (out_new.language or "").strip().lower()
         if actual_lang != expected_lang:
-            mismatches.append(f"language '{actual_lang}' != '{expected_lang}'")
+            mismatches.append(f"idioma '{actual_lang}' != '{expected_lang}'")
 
         actual_title = (out_new.title or "").strip()
         if actual_title != expected_title:
-            mismatches.append(f"title '{actual_title}' != '{expected_title}'")
+            mismatches.append(f"título '{actual_title}' != '{expected_title}'")
 
         if out_new.is_default != expected_default:
             mismatches.append(
-                f"default={out_new.is_default} != {expected_default}"
+                f"predeterminada={out_new.is_default} != {expected_default}"
             )
 
         if expected_default:
@@ -434,14 +450,14 @@ class OutputValidator:
             ]
             if other_defaults:
                 mismatches.append(
-                    f"duplicate default flag on original audio index(es) {other_defaults}"
+                    f"marca de pista predeterminada duplicada en índice(s) original(es) {other_defaults}"
                 )
 
         return ValidationCheck(
             name="new_audio_metadata",
             passed=len(mismatches) == 0,
-            expected=f"lang={expected_lang}, title='{expected_title}', default={expected_default}",
-            actual=f"lang={actual_lang}, title='{actual_title}', default={out_new.is_default}",
+            expected=f"idioma={expected_lang}, título='{expected_title}', predeterminada={expected_default}",
+            actual=f"idioma={actual_lang}, título='{actual_title}', predeterminada={out_new.is_default}",
             message="; ".join(mismatches),
         )
 
@@ -470,9 +486,9 @@ class OutputValidator:
         return ValidationCheck(
             name="subtitles",
             passed=passed,
-            expected=f"{len(expected_codecs)} track(s): {expected_codecs}",
-            actual=f"{len(actual_codecs)} track(s): {actual_codecs}",
-            message="" if passed else "Output subtitle tracks do not match expected mapped subtitles.",
+            expected=f"{len(expected_codecs)} pista(s): {expected_codecs}",
+            actual=f"{len(actual_codecs)} pista(s): {actual_codecs}",
+            message="" if passed else "Las pistas de subtítulos de salida no coinciden con las esperadas.",
         )
 
     def _check_duration_coherence(
@@ -485,10 +501,10 @@ class OutputValidator:
             return ValidationCheck(
                 name="duration_coherence",
                 passed=True,
-                expected="unknown source duration",
-                actual=f"{actual_dur:.2f} s" if actual_dur is not None else "unknown",
+                expected="duración de origen desconocida",
+                actual=f"{actual_dur:.2f} s" if actual_dur is not None else "desconocida",
                 severity=ValidationSeverity.WARNING,
-                message="Source duration metadata unavailable; skipped strict duration diff.",
+                message="No hay metadatos de duración de origen; se omitió la comparación estricta.",
             )
 
         if actual_dur is None:
@@ -496,8 +512,8 @@ class OutputValidator:
                 name="duration_coherence",
                 passed=False,
                 expected=f"{expected_dur:.2f} s (±{self._duration_tolerance_sec:.1f} s)",
-                actual="missing",
-                message="Output container is missing duration metadata.",
+                actual="faltante",
+                message="Al contenedor de salida le faltan metadatos de duración.",
             )
 
         delta = abs(actual_dur - expected_dur)
@@ -510,6 +526,6 @@ class OutputValidator:
             message=(
                 ""
                 if passed
-                else f"Output duration differs from expected by {delta:.2f} s."
+                else f"La duración de salida difiere de la esperada en {delta:.2f} s."
             ),
         )

@@ -123,21 +123,22 @@ class TestTrackSelectionAndMapping:
             secondary,
             NewTrackConfig(source_stream_index=1),
         )
-        assert plan.new_audio_output_index == 1
+        assert plan.new_audio_output_index == 0
         assert plan.selected_secondary_track.stream_index == 1
         args = list(plan.ffmpeg_mapping_args)
         assert args == [
             "-map", "0:0",
-            "-map", "0:1",
             "-map", "1:1",
+            "-map", "0:1",
             "-map_metadata", "0",
             "-map_chapters", "0",
             "-c:v", "copy",
             "-c:a", "copy",
-            "-disposition:a:0", "-default",
-            "-disposition:a:1", "default",
-            "-metadata:s:a:1", "language=spa",
-            "-metadata:s:a:1", "title=Español Latino",
+            "-disposition:v:0", "default",
+            "-disposition:a:0", "default",
+            "-disposition:a:1", "-default",
+            "-metadata:s:a:0", "language=spa",
+            "-metadata:s:a:0", "title=Español Latino",
         ]
 
     def test_scenario_4_secondary_multiple_audios_forbids_auto_selection(self) -> None:
@@ -306,10 +307,10 @@ class TestTrackSelectionAndMapping:
             primary, secondary, NewTrackConfig(source_stream_index=0, is_default=True)
         )
         args_default = list(plan_default.ffmpeg_mapping_args)
-        assert "-disposition:a:0" in args_default
-        assert args_default[args_default.index("-disposition:a:0") + 1] == "-default"
-        assert "-disposition:a:1" not in args_default
-        assert args_default[args_default.index("-disposition:a:2") + 1] == "default"
+        assert args_default[args_default.index("-disposition:a:0") + 1] == "default"
+        assert "-disposition:a:1" in args_default
+        assert args_default[args_default.index("-disposition:a:1") + 1] == "-default"
+        assert "-disposition:a:2" not in args_default
 
         plan_non_default = manager.build_track_plan(
             primary, secondary, NewTrackConfig(source_stream_index=0, is_default=False)
@@ -347,13 +348,15 @@ class TestTrackSelectionAndMapping:
         plan = TrackManager().build_track_plan(
             primary, secondary, NewTrackConfig(source_stream_index=0)
         )
-        assert plan.included_attached_pic_indices == (1,)
+        assert plan.included_attached_pic_indices == ()
         assert plan.included_attachment_indices == (3,)
         assert plan.excluded_other_stream_indices == (4,)
         args = list(plan.ffmpeg_mapping_args)
-        assert "0:1" in args and "0:3" in args
+        assert "0:1" not in args
+        assert "0:3" in args
         assert "0:4" not in args
         assert any("4" in warning for warning in plan.warnings)
+        assert any("portada" in warning.lower() or "cover" in warning.lower() for warning in plan.warnings)
 
 
 class TestTrackValidationErrorsAndWarnings:
@@ -426,7 +429,7 @@ class TestTrackValidationErrorsAndWarnings:
         plan = TrackManager().build_track_plan(
             primary_720, secondary_1080, NewTrackConfig(source_stream_index=1)
         )
-        assert any("higher" in warning.lower() for warning in plan.warnings)
+        assert any("superior" in warning.lower() for warning in plan.warnings)
 
 
 class TestTrackManagerIntegrationWithAnalyzer:
@@ -473,7 +476,7 @@ class TestTrackManagerIntegrationWithAnalyzer:
             secondary,
             NewTrackConfig(source_stream_index=chosen.stream_index, is_default=True),
         )
-        assert plan.new_audio_output_index == 2
+        assert plan.new_audio_output_index == 0
         assert plan.original_audio_stream_indices == (
             primary.audio_tracks[0].stream_index,
             primary.audio_tracks[1].stream_index,

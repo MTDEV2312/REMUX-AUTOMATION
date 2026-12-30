@@ -89,12 +89,12 @@ class TrackManager:
         """Validate explicit user track selection and target metadata settings."""
         if not secondary_file.has_audio:
             raise IncompatibleTrackError(
-                f"Secondary file contains no audio tracks: {secondary_file.path}"
+                f"El archivo secundario no contiene pistas de audio: {secondary_file.path}"
             )
 
         if config.source_stream_index is None:
             raise TrackSelectionError(
-                "An explicit secondary audio track must be selected manually before remuxing."
+                "Debe seleccionar manualmente una pista de audio secundaria antes de remuxear."
             )
 
         selected_track: MediaTrack | None = None
@@ -105,27 +105,27 @@ class TrackManager:
 
         if selected_track is None:
             raise TrackSelectionError(
-                f"Stream index {config.source_stream_index} is not a valid audio track in "
-                f"secondary file: {secondary_file.path}"
+                f"El índice de stream {config.source_stream_index} no corresponde a una pista "
+                f"de audio válida en el archivo secundario: {secondary_file.path}"
             )
 
         codec_lower = selected_track.codec_name.strip().lower()
         if codec_lower in UNSUPPORTED_MKV_AUDIO_CODECS:
             raise IncompatibleTrackError(
-                f"Selected audio track (stream {selected_track.stream_index}) uses an "
-                f"unsupported or unknown codec for MKV: '{selected_track.codec_name}'."
+                f"La pista de audio seleccionada (stream {selected_track.stream_index}) usa "
+                f"un códec desconocido o no compatible con MKV: '{selected_track.codec_name}'."
             )
 
         normalized_lang = config.language.strip().lower() if isinstance(config.language, str) else ""
         if not _ISO_639_2_PATTERN.match(normalized_lang):
             raise TrackSelectionError(
-                f"Language code must be a 3-letter ISO 639-2 code (for example, 'spa'), "
-                f"got: '{config.language}'."
+                "El código de idioma debe ser ISO 639-2 de 3 letras (por ejemplo, 'spa'); "
+                f"se recibió: '{config.language}'."
             )
 
         normalized_title = config.title.strip() if isinstance(config.title, str) else ""
         if not normalized_title:
-            raise TrackSelectionError("Target track title cannot be empty.")
+            raise TrackSelectionError("El título de la pista de destino no puede estar vacío.")
 
         return selected_track
 
@@ -137,13 +137,13 @@ class TrackManager:
         if codec_lower in MKV_CONVERT_TO_SRT_SUBTITLE_CODECS:
             return (
                 SubtitleAction.CONVERT_SRT,
-                f"Subtitle stream {track.stream_index} ({codec_lower}) cannot be stream-copied "
-                "into MKV and will be converted to SRT text without re-encoding video or audio.",
+                f"La pista de subtítulos {track.stream_index} ({codec_lower}) no puede copiarse "
+                "directamente a MKV y se convertirá a texto SRT sin recodificar video ni audio.",
             )
         return (
             SubtitleAction.SKIP,
-            f"Subtitle stream {track.stream_index} ({codec_lower}) is incompatible with MKV "
-            "and will be excluded.",
+            f"La pista de subtítulos {track.stream_index} ({codec_lower}) no es compatible "
+            "con MKV y será excluida.",
         )
 
     def build_track_plan(
@@ -156,7 +156,7 @@ class TrackManager:
         primary_video = primary_file.primary_video
         if primary_video is None:
             raise IncompatibleTrackError(
-                f"Primary file does not contain a video track: {primary_file.path}"
+                f"El archivo principal no contiene una pista de video: {primary_file.path}"
             )
 
         selected_track = self.validate_manual_selection(secondary_file, config)
@@ -168,8 +168,8 @@ class TrackManager:
 
         if len(primary_file.video_tracks) > 1:
             warnings.append(
-                f"Primary file contains {len(primary_file.video_tracks)} video tracks; "
-                f"only primary video stream {primary_video.stream_index} will be mapped."
+                f"El archivo principal contiene {len(primary_file.video_tracks)} pistas de video; "
+                f"solo se mapeará el stream principal {primary_video.stream_index}."
             )
 
         secondary_video = secondary_file.primary_video
@@ -184,30 +184,38 @@ class TrackManager:
             secondary_pixels = secondary_video.width * secondary_video.height
             if secondary_pixels > primary_pixels:
                 warnings.append(
-                    f"Secondary file resolution ({secondary_video.resolution_label}) is higher "
-                    f"than primary file resolution ({primary_video.resolution_label}). "
-                    "Verify the files were not swapped."
+                    f"La resolución del archivo secundario ({secondary_video.resolution_label}) es "
+                    f"superior a la del archivo principal ({primary_video.resolution_label}). "
+                    "Verifique que los archivos no estén invertidos."
                 )
 
         # 1. Primary video stream.
         args.extend(["-map", f"0:{primary_video.stream_index}"])
 
-        # 2. Compatible cover art streams from primary file.
+        # 2. Omit attached_pic cover art streams in MKV: FFmpeg's matroska muxer
+        # writes mapped cover art as a second video track (V_MJPEG), which breaks
+        # playback in Windows Media Player / Movies & TV. Real file attachments
+        # (fonts, etc.) are still preserved in step 6 below.
         included_attached_pics: list[int] = []
-        for pic in primary_file.attached_pics:
-            if pic.codec_name.strip().lower() in MKV_COVER_ART_CODECS:
-                args.extend(["-map", f"0:{pic.stream_index}"])
-                included_attached_pics.append(pic.stream_index)
+        if primary_file.attached_pics:
+            warnings.append(
+                "Se omitió la portada incrustada (cover art) del archivo principal para evitar "
+                "que FFmpeg la convierta en una pista de video adicional incompatible en MKV."
+            )
 
-        # 3. All original audio tracks from primary file, preserving order.
-        original_audio_indices: list[int] = []
-        for audio in primary_file.audio_tracks:
-            args.extend(["-map", f"0:{audio.stream_index}"])
-            original_audio_indices.append(audio.stream_index)
-
-        # 4. Selected secondary audio track appended after primary audio tracks.
-        args.extend(["-map", f"1:{selected_track.stream_index}"])
-        new_audio_output_index = len(original_audio_indices)
+        # 3 & 4. Map audio tracks so the default track is always a:0 (some players
+        # ignore MKV FlagDefault and always play the first audio stream).
+        original_audio_indices = [audio.stream_index for audio in primary_file.audio_tracks]
+        if config.is_default:
+            args.extend(["-map", f"1:{selected_track.stream_index}"])
+            new_audio_output_index = 0
+            for audio in primary_file.audio_tracks:
+                args.extend(["-map", f"0:{audio.stream_index}"])
+        else:
+            for audio in primary_file.audio_tracks:
+                args.extend(["-map", f"0:{audio.stream_index}"])
+            args.extend(["-map", f"1:{selected_track.stream_index}"])
+            new_audio_output_index = len(original_audio_indices)
 
         # 5. Subtitles from primary file.
         subtitle_plan: list[SubtitlePlanItem] = []
@@ -252,7 +260,7 @@ class TrackManager:
         if excluded_others:
             indices_text = ", ".join(str(idx) for idx in excluded_others)
             warnings.append(
-                f"Excluded non-AV/data stream(s) from primary file: {indices_text}."
+                f"Se excluyeron streams de datos o no audiovisuales del archivo principal: {indices_text}."
             )
 
         # 8. Container metadata and chapters copied only from primary file.
@@ -268,12 +276,13 @@ class TrackManager:
             elif item.action == SubtitleAction.CONVERT_SRT:
                 args.extend([f"-c:s:{item.output_subtitle_index}", "srt"])
 
-        # 10. Clean disposition handling (avoid duplicate default audio flags in MKV).
+        # 10. Clean disposition handling (primary video default; single default audio).
+        args.extend(["-disposition:v:0", "default"])
         if config.is_default:
+            args.extend(["-disposition:a:0", "default"])
             for idx, orig_audio in enumerate(primary_file.audio_tracks):
                 if orig_audio.is_default:
-                    args.extend([f"-disposition:a:{idx}", "-default"])
-            args.extend([f"-disposition:a:{new_audio_output_index}", "default"])
+                    args.extend([f"-disposition:a:{idx + 1}", "-default"])
         else:
             args.extend([f"-disposition:a:{new_audio_output_index}", "0"])
 
