@@ -1,6 +1,7 @@
 """Domain data models for Remux Automation."""
 
 from models.media_file import MediaFile
+from models.update_info import UpdateInfo
 from models.media_track import AttachmentInfo, MediaTrack, TrackType
 from models.remux_job import (
     AudioCandidate,
@@ -37,6 +38,7 @@ __all__ = [
     "SyncSeverity",
     "TrackPlan",
     "TrackType",
+    "UpdateInfo",
     "ValidationCheck",
     "ValidationReport",
     "ValidationSeverity",

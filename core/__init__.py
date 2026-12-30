@@ -23,6 +23,7 @@ from core.track_manager import (
     TrackManagerError,
     TrackSelectionError,
 )
+from core.updater import UpdateCancelledError, UpdateError, UpdateManager
 
 __all__ = [
     "FFmpegCancelledError",
@@ -44,4 +45,7 @@ __all__ = [
     "TrackManager",
     "TrackManagerError",
     "TrackSelectionError",
+    "UpdateCancelledError",
+    "UpdateError",
+    "UpdateManager",
 ]

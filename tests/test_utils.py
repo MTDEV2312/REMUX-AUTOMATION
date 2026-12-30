@@ -273,6 +273,26 @@ class TestConfigManager:
         assert config.theme == "dark"
         assert config.overwrite_policy == "ask"
         assert config.default_track_is_default is True
+        assert config.auto_check_updates is True
+        assert config.skipped_update_version == ""
+
+    def test_update_preferences_round_trip_and_sanitize(self, tmp_path: Path) -> None:
+        cfg_path = tmp_path / "config.json"
+        manager = ConfigManager(cfg_path)
+        cfg = AppConfig(auto_check_updates=False, skipped_update_version="1.2.0")
+        manager.save(cfg)
+
+        loaded = manager.load()
+        assert loaded.auto_check_updates is False
+        assert loaded.skipped_update_version == "1.2.0"
+
+        cfg_path.write_text(
+            json.dumps({"auto_check_updates": "invalid", "skipped_update_version": 123}),
+            encoding="utf-8",
+        )
+        sanitized = manager.load()
+        assert sanitized.auto_check_updates is True
+        assert sanitized.skipped_update_version == ""
 
 
 class TestHistoryManager:

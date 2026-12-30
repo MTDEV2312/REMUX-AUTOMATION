@@ -34,6 +34,8 @@ class AppConfig:
     ffmpeg_path: str = ""
     ffprobe_path: str = ""
     overwrite_policy: str = "ask"
+    auto_check_updates: bool = True
+    skipped_update_version: str = ""
 
 
 def _sanitize_str(value: Any, fallback: str) -> str:
@@ -124,6 +126,16 @@ class ConfigManager:
             raw_data.get("default_track_language"), defaults.default_track_language
         ).strip() or defaults.default_track_language
 
+        auto_check_updates = raw_data.get(
+            "auto_check_updates", defaults.auto_check_updates
+        )
+        if not isinstance(auto_check_updates, bool):
+            auto_check_updates = defaults.auto_check_updates
+
+        skipped_update_version = _sanitize_str(
+            raw_data.get("skipped_update_version"), defaults.skipped_update_version
+        ).strip()
+
         return AppConfig(
             schema_version=CONFIG_SCHEMA_VERSION,
             last_input_dir=_sanitize_str(raw_data.get("last_input_dir"), defaults.last_input_dir),
@@ -135,6 +147,8 @@ class ConfigManager:
             ffmpeg_path=_sanitize_str(raw_data.get("ffmpeg_path"), defaults.ffmpeg_path),
             ffprobe_path=_sanitize_str(raw_data.get("ffprobe_path"), defaults.ffprobe_path),
             overwrite_policy=overwrite_policy,
+            auto_check_updates=auto_check_updates,
+            skipped_update_version=skipped_update_version,
         )
 
     def save(self, config: AppConfig) -> None:
