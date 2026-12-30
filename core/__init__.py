@@ -1,5 +1,11 @@
 """Core multimedia inspection and processing modules (Qt-free)."""
 
+from core.ffmpeg_manager import (
+    FFmpegCancelledError,
+    FFmpegError,
+    FFmpegExecutionError,
+    FFmpegManager,
+)
 from core.ffprobe_manager import (
     FFprobeError,
     FFprobeExecutionError,
@@ -8,12 +14,32 @@ from core.ffprobe_manager import (
     InvalidMediaFileError,
 )
 from core.media_analyzer import MediaAnalyzer
+from core.remux_engine import RemuxEngine, RemuxEngineError
+from core.sync_checker import SyncChecker, SyncValidationError
+from core.track_manager import (
+    IncompatibleTrackError,
+    TrackManager,
+    TrackManagerError,
+    TrackSelectionError,
+)
 
 __all__ = [
+    "FFmpegCancelledError",
+    "FFmpegError",
+    "FFmpegExecutionError",
+    "FFmpegManager",
     "FFprobeError",
     "FFprobeExecutionError",
     "FFprobeManager",
     "FFprobeParseError",
+    "IncompatibleTrackError",
     "InvalidMediaFileError",
     "MediaAnalyzer",
+    "RemuxEngine",
+    "RemuxEngineError",
+    "SyncChecker",
+    "SyncValidationError",
+    "TrackManager",
+    "TrackManagerError",
+    "TrackSelectionError",
 ]
