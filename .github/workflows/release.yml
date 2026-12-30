@@ -91,11 +91,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
 
+          $env:QT_QPA_PLATFORM = "offscreen"
+
           # 1. Build portable (--onedir) package
           python -m PyInstaller --noconfirm remux_automation.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\dist\RemuxAutomation\RemuxAutomation.exe --smoke-test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $portableProc = Start-Process -FilePath (Resolve-Path "dist/RemuxAutomation/RemuxAutomation.exe") -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($portableProc.ExitCode -ne 0) { exit $portableProc.ExitCode }
 
           $zipPath = "release-assets/RemuxAutomation-v${env:VERSION}-win64-portable.zip"
           Compress-Archive -Path "dist/RemuxAutomation/*" -DestinationPath $zipPath -Force
@@ -104,8 +106,8 @@ jobs:
           Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
           python -m PyInstaller --noconfirm remux_automation_onefile.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\dist\RemuxAutomation.exe --smoke-test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $onefileProc = Start-Process -FilePath (Resolve-Path "dist/RemuxAutomation.exe") -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($onefileProc.ExitCode -ne 0) { exit $onefileProc.ExitCode }
 
           $exeName = "RemuxAutomation-v${env:VERSION}-win64.exe"
           $exePath = "release-assets/$exeName"
