@@ -14,7 +14,7 @@ from models.remux_job import (
 )
 
 APP_NAME = "Remux Automation"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 UI_STATE_LABELS: dict[JobStatus, str] = {
     JobStatus.IDLE: "Sin archivo seleccionado",
